@@ -1,0 +1,62 @@
+# 4×4 NLS laboratory
+
+A local browser simulator for four interacting fluids, each with four complex wave components. The twelve densities in the other three fluids encode the parameters of a local 4–2–4 neural interaction network for each fluid. No network is trained.
+
+## Run
+
+With Node.js 20 or newer:
+
+```sh
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173/> in a recent Chrome, Edge, or Firefox. `npm test` runs the CPU tests. `npm run build` copies the static application to `dist/`; serve that directory over HTTP. With Node but no npm, use `node server.js`, `node --test`, and `node build.js`.
+
+WebGL2 is selected when renderable float textures and four draw buffers are available; otherwise the application uses a float64 CPU worker. Select a backend and reset to change it. The browser's **Run WebGL self-test** compares the GPU and CPU results on a small seeded problem.
+
+## Views and controls
+
+Each fluid has four waves. Selected fluid RGB displays its first three densities; total density sums all four. Choose any one of the 16 waves under **Individual wave** for a grayscale density view. Parameter-source RGB displays the first three densities in one of the other fluids. The source selector identifies which of the three source groups supplies the corresponding weights or biases; its fourth density is accessible in the individual-wave view. Wave phase · hue + density shows arg(ψ) of the selected wave; Relative phase · hue + density shows arg(ψ selected × conjugate(ψ reference)) using the selected reference wave. Red indicates zero phase and cyan ±π; brightness is 1−exp(−exposure × density), using the lower density for relative phase. Densities at or below 10⁻⁸ are black for display only. Absolute phase uses the solver’s convention with the common Laplacian diagonal phase omitted; this common phase cancels in relative phase.
+
+Architecture, timestep, wave dispersion D, β, parameter bound, encoding slope and interaction strength apply on the next batch. Switching architecture reinterprets the same 12 source densities without resetting the fields. Earlier fixed-reference configurations are rejected on import because the local-mean model has different dynamics. Grid, domain, seed and initialization variations apply on reset. Grid presets maintain h = 0.25 by setting L = n/4. Use the same L at different grid sizes to study spatial refinement and reduce Δt with h². The timestep panel shows h and DΔt/h² for the currently selected grid and domain; Use scaled Δt sets Δt = 0.08h²/D, matching the original exploratory default. This is a starting point for refinement, not a stability or accuracy guarantee. Selecting a grid preset resets L and Δt; later editing L does not automatically change Δt. The seeded initial fields use smooth periodic value noise; no smoothing is applied to evolving fields. Config export/import stores parameters and seed, not a running wave checkpoint. Older model configurations are not compatible.
+
+## Equations
+
+The application renders the equations below the simulator using browser-native MathML with embedded LaTeX annotations; no external math service is needed. The displayed network equations follow the selected architecture.
+
+Let g = 0,…,3 index the fluids, i = 0,…,3 index their components, and let group indices wrap modulo four. On a periodic square [0,L)² define ρ[g,i] = |ψ[g,i]|² and R = Σ[g,i]ρ[g,i]. The other three fluids supply 12 ordered densities z[0..11]: four each from fluids g+1, g+2 and g+3. Each parameter is encoded by
+
+    z̄ = (1/12) Σ[k=0..11] z[k]
+    θ[k] = B tanh(K (z[k] − z̄)),  k = 0,…,11.
+
+B is the nonnegative parameter bound and K the nonnegative encoding slope. The mean is evaluated independently at each location and time from the 12 source densities for that fluid; it is not a spatial average or a separate evolving field. A source below the local mean gives a negative parameter; one above it gives a positive parameter. All parameters vanish when the sources are equal, and small contrasts can make the interaction initially weak. Before tanh the offsets sum to zero, but their nonlinear encoded values do not necessarily sum to zero. Since each encoded parameter depends on the local mean, all 12 source densities influence it.
+
+With x[i]=ρ[g,i], choose one of two 12-parameter architectures. Index θ from zero. Architecture B (the default) uses six input weights, two biases and four output weights:
+
+    h₁ = tanh(θ[6] + θ[0]x[0] + θ[1]x[1] + θ[2]x[2]) − tanh(θ[6])
+    h₂ = tanh(θ[7] + θ[3]x[1] + θ[4]x[2] + θ[5]x[3]) − tanh(θ[7])
+    y[i] = θ[8+i] (h₁ + s[i] h₂),  s = (+1,−1,+1,−1).
+
+Architecture A uses eight input weights, two biases and two output weights. Each hidden neuron sees all four input densities; its output patterns are fixed:
+
+    h₁ = tanh(θ[8] + Σ[j=0..3] θ[j] x[j]) − tanh(θ[8])
+    h₂ = tanh(θ[9] + Σ[j=0..3] θ[4+j] x[j]) − tanh(θ[9])
+    y[i] = θ[10] h₁ + θ[11] q[i] h₂,
+    q = (1, 1/3, −1/3, −1). Both architectures use
+
+    V[g,i] = λ y[i] + βR²,
+    i ∂t ψ[g,i] = −(D/2) Δψ[g,i] + V[g,i]ψ[g,i].
+
+Here λ is the nonnegative interaction-strength control and D > 0 controls the strength of wave dispersion (default D = 1). Increasing D modifies the PDE and can shift characteristic scales; it does not damp or remove high-frequency modes, and need not prevent short-wavelength growth for nonreciprocal coupling. The zero connections and output sign pattern of B and fixed output patterns of A are architectural choices: neither has a fully independent output layer. The same 12 densities have different parameter roles in A and B; the source selector labels identify them. Subtracting zero-input hidden activations makes the neural potential vanish if the fluid's four input densities are zero. Since each |hₖ| ≤ 2 and |θ[k]| ≤ B, the neural contribution is bounded in magnitude by 4λB. No final output tanh is used. If β > 0, the added βR² contribution is not bounded by that limit.
+
+Each potential is real and each wave's mass is conserved in the continuum model. The source densities evolve through their own NLS equations; they are not attached genomes. Coupling is local and can be nonreciprocal. Bounded neural potential does not establish total-energy conservation, global regularity, macroscopic persistence, or evolutionary behavior. There are no resources, population replacement, fitness, gain/loss, or externally imposed organisms.
+
+## Numerics and diagnostics
+
+The CPU backend stores 32 float64 values per cell. The WebGL2 backend stores them in eight RGBA32F textures per state; two passes per split substep write four textures each, reading the same previous state. On an even periodic grid the local phase half-step is followed by horizontal even, horizontal odd, vertical even half-steps, vertical odd full-step, and the reverse three half-steps, then a phase half-step. Each bond applies an exact two-site wave rotation. The five-point Laplacian's constant diagonal 2D/h² is omitted as a common global phase.
+
+The display reports all sixteen relative mass drifts, maximum density, and the largest of sixteen density roughness values. For each wave this statistic is Σ[(ρ[x+1,y]−ρ[x,y])²+(ρ[x,y+1]−ρ[x,y])²] / (8 Σ[ρ−mean(ρ)]²), using periodic neighbors; a perfectly constant density is reported as unavailable. It is zero for smooth constant-neighbor values, 0.5 for grid-alternating stripes, and 1 for a perfect checkerboard. This is a dimensionless grid-relative contrast measure, not a power spectrum or convergence test, and it can change with resolution even for the same physical field. It is evaluated with periodic diagnostics, approximately once per second while running. It pauses on nonfinite or extreme density; GPU diagnostics read back roughly once per second and when paused, and the displayed step identifies the snapshot. Float32 GPU roundoff accumulates. A GPU fence bounds work in flight and counts completed steps; displayed throughput includes rendering, synchronization and occasional diagnostics. With one step per frame display refresh caps steps/s. A large batch can block while GPU commands are submitted.
+
+`node --test` checks the local-mean mapping, common-offset invariance, signs and bounds, density roughness on uniform, stripe and checkerboard fields, both neural architectures, display phase and relative-phase invariance, vacuum response, each wave's mass, adjustable dispersion scaling, deterministic initialization and linear plane-wave time refinement. The browser self-test compares all sixteen wave fields against a 16² float64 reference after 20 steps for each architecture; an in-app browser run showed maximum absolute differences of 2.24×10⁻⁶ (A) and 2.33×10⁻⁶ (B) at D = 1.7. Long-time GPU agreement, fixed-domain spatial refinement and laptop throughput have not been established. Large DΔt/h² can introduce splitting error, regardless of pairwise unitarity.
+
