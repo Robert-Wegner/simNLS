@@ -45,6 +45,8 @@ button:disabled { opacity: .46; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .transport, .exports { display: flex; gap: 8px; flex-wrap: wrap; }
 .transport { margin-bottom: 14px; }
+#settingsTextPanel { margin-bottom: 14px; }
+#settingsText { display: block; width: 100%; margin: 8px 0; resize: vertical; font: 13px monospace; }
 .transport button { flex: 1; }
 .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .settings-grid[hidden] { display: none; }

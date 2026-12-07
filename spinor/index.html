@@ -110,6 +110,17 @@
     <aside aria-label="Controls and inspection">
       <form class="card" id="settings">
         <h2>Run settings</h2>
+        <div class="exports">
+          <button type="button" id="copySettings">Copy settings JSON</button>
+          <button type="button" id="pasteSettings">Paste settings</button>
+        </div>
+        <p id="settingsClipboardStatus" class="notice" role="status" hidden></p>
+        <details id="settingsTextPanel">
+          <summary>Enter settings JSON manually</summary>
+          <label for="settingsText">Full configuration or just the fields to change</label>
+          <textarea id="settingsText" rows="6" spellcheck="false"></textarea>
+          <button type="button" id="applySettingsText">Apply pasted settings</button>
+        </details>
         <div class="transport">
           <button id="run" type="button" class="primary">Run</button>
           <button id="step" type="button">Step</button>

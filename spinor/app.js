@@ -70,14 +70,18 @@ const c28Fields = [
   ['zetaA','Pair conversion ζA',0], ['zetaB','Pair conversion ζB',0],
   ['midpointIterations','Midpoint iterations',1,'1',24],
 ];
+const neuralFields = [['weightGain', 'Weight gain', 0], ['biasGain', 'Bias gain', 0]];
+const h30Fields = [['eta', 'Conversion η', 0], ['nu', 'Spin–orbit ν', 0], ['motilityFraction', 'Initial motility fraction', 0, 'any', 1]];
 for (const field of c28Fields) numberField('c28Controls',field,c28Defaults[field[0]]);
 let settingsArchitecture='a6', legacyPhysical;
-for (const field of [['weightGain', 'Weight gain', 0], ['biasGain', 'Bias gain', 0]]) {
+for (const field of neuralFields) {
   numberField('h24Gains', field, h24Defaults[field[0]]);
 }
-for (const field of [['eta', 'Conversion η', 0], ['nu', 'Spin–orbit ν', 0], ['motilityFraction', 'Initial motility fraction', 0, 'any', 1]]) {
+for (const field of h30Fields) {
   numberField('h30Controls', field, h30Defaults[field[0]]);
 }
+const numericalSettingIds = [...basic,...advanced,...neuralFields,...h30Fields,...c28Fields].map(([id]) => id);
+const settingsFormat = 'spinor-nls-settings-v1';
 
 let simulation, parameters, initial, history = [];
 let running = false, fence = null, submitted = 0, completed = 0, lastSample = 0, sampleRequested = false;
@@ -139,6 +143,134 @@ function readParameters() {
     grid: Number($('grid').value), relativePhases: $('relativePhases').checked,
     lambda: mode === 'decoupled' ? 0 : values.lambda, fixed, mode };
 }
+
+function clipboardStatus(message) {
+  const status = $('settingsClipboardStatus');
+  status.hidden = false;
+  status.textContent = message;
+}
+
+function settingsJson() {
+  for (const field of [...numericalSettingIds.map($), $('batch'), ...fixedInputs[$('architecture').value]]) {
+    if (!field.checkValidity()) throw new Error(`${field.parentElement.textContent.trim()} must be a valid number before copying.`);
+  }
+  const config = readParameters();
+  const { architecture, mode, grid, length, dt, seed, noiseScale, noiseAmplitude, relativePhases, fixed } = config;
+  const physical = ['d1','d2','d3','a1','b1','a2','a3','r1','r2','r3','lambda'];
+  if (architecture !== 'c28') physical.push('s3');
+  if (architecture === 'a6') physical.push('gain','center');
+  else physical.push('weightGain','biasGain');
+  if (architecture === 'h30') physical.push(...h30Fields.map(([id]) => id),'conversion');
+  if (architecture === 'c28') physical.push(...c28Fields.map(([id]) => id));
+  return JSON.stringify({ format: settingsFormat, architecture, mode, grid, length, dt, seed,
+    noiseScale, noiseAmplitude, relativePhases, batch: Number($('batch').value),
+    ...Object.fromEntries(physical.map(id => [id,config[id]])), ...(fixed ? { fixed } : {}) },null,2);
+}
+
+function applySettingsText(text) {
+  const fenced = /^\s*```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
+  let parsed;
+  try { parsed = JSON.parse(fenced ? fenced[1] : text); }
+  catch { throw new Error('Paste a valid JSON object with settings.'); }
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(parsed)) throw new Error('Settings must be a JSON object.');
+  const patch = Object.hasOwn(parsed,'parameters') ? parsed.parameters : parsed;
+  if (!isObject(patch)) throw new Error('The parameters field must be a JSON object.');
+  const known = new Set([...numericalSettingIds,'format','architecture','mode','grid','batch','relativePhases','conversion','fixed']);
+  const unknown = Object.keys(patch).find(id => !known.has(id));
+  if (unknown) throw new Error(`Unknown setting "${unknown}".`);
+  if (Object.hasOwn(patch,'format') && patch.format !== settingsFormat) throw new Error('Unsupported settings format.');
+  const architecture = Object.hasOwn(patch,'architecture') ? patch.architecture : $('architecture').value;
+  if (typeof architecture !== 'string' || !Object.hasOwn(architectureDefaults,architecture)) {
+    throw new Error('Architecture must be a6, h24, h30, or c28.');
+  }
+  const mode = Object.hasOwn(patch,'mode') ? patch.mode
+    : Array.isArray(patch.fixed) ? 'fixed' : $('preset').value;
+  if (!['dynamic','fixed','decoupled'].includes(mode)) throw new Error('Mode must be dynamic, fixed, or decoupled.');
+  if (Object.hasOwn(patch,'grid') && ![...$('grid').options].some(option => Number(option.value) === patch.grid)) {
+    throw new Error('Grid must be one of the sizes listed in Run settings.');
+  }
+  if (Object.hasOwn(patch,'relativePhases') && typeof patch.relativePhases !== 'boolean') {
+    throw new Error('relativePhases must be true or false.');
+  }
+  if (Object.hasOwn(patch,'conversion') && !['neural','constant'].includes(patch.conversion)) {
+    throw new Error('Conversion must be neural or constant.');
+  }
+  for (const id of [...numericalSettingIds,'batch']) {
+    if (!Object.hasOwn(patch,id)) continue;
+    const field = $(id), value = patch[id];
+    if (!Number.isFinite(value) || (field.min !== '' && value < Number(field.min))
+        || (field.max !== '' && value > Number(field.max)) || (field.step === '1' && !Number.isInteger(value))) {
+      throw new Error(`Invalid value for ${id}. Check the range in Run settings.`);
+    }
+  }
+  const inputs = fixedInputs[architecture];
+  if (Object.hasOwn(patch,'fixed') && patch.fixed !== null && (!Array.isArray(patch.fixed)
+      || patch.fixed.length !== inputs.length || !patch.fixed.every(Number.isFinite) || Math.hypot(...patch.fixed) > 1)) {
+    throw new Error(`The fixed genome must have ${inputs.length} numeric coordinates and norm at most 1.`);
+  }
+  if (mode === 'fixed' && !Array.isArray(patch.fixed)) {
+    const vector = inputs.map(input => input.valueAsNumber);
+    if (!vector.every(Number.isFinite) || Math.hypot(...vector) > 1) {
+      throw new Error('The current fixed genome must have finite coordinates and norm at most 1.');
+    }
+  }
+  if (architecture === 'c28') {
+    const a3 = patch.a3 ?? (architecture !== settingsArchitecture ? c28Defaults.a3 : $('a3').valueAsNumber);
+    const a2 = patch.a2 ?? $('a2').valueAsNumber, zetaB = patch.zetaB ?? $('zetaB').valueAsNumber;
+    if (!(zetaB**2 < a2*a3)) throw new Error('C28 requires ζB² < a₂a₃.');
+  }
+  if (architecture !== settingsArchitecture) {
+    $('architecture').value = architecture;
+    $('architecture').dispatchEvent(new Event('change',{ bubbles:true }));
+  }
+  $('preset').value = mode;
+  for (const id of [...numericalSettingIds,'batch','grid','conversion']) {
+    if (Object.hasOwn(patch,id)) $(id).value = patch[id];
+  }
+  if (Object.hasOwn(patch,'relativePhases')) $('relativePhases').checked = patch.relativePhases;
+  if (Array.isArray(patch.fixed)) inputs.forEach((input,i) => { input.value = patch.fixed[i]; });
+  presetControls();
+  $('pending').hidden = false;
+  if (Object.hasOwn(patch,'batch')) resetPerformance();
+}
+
+$('copySettings').addEventListener('click', async () => {
+  let text;
+  try { text = settingsJson(); }
+  catch (error) { clipboardStatus(error.message); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    clipboardStatus('Settings JSON copied.');
+  } catch {
+    $('settingsTextPanel').open = true;
+    $('settingsText').value = text;
+    $('settingsText').focus();
+    $('settingsText').select();
+    clipboardStatus('Clipboard access is unavailable. Copy the selected JSON manually.');
+  }
+});
+
+function applyPastedSettings(text) {
+  try {
+    applySettingsText(text);
+    clipboardStatus('Settings updated. Reset to apply the physics and initial conditions.');
+  } catch (error) {
+    $('settingsTextPanel').open = true;
+    $('settingsText').value = text;
+    clipboardStatus(error.message);
+  }
+}
+
+$('pasteSettings').addEventListener('click', async () => {
+  try { applyPastedSettings(await navigator.clipboard.readText()); }
+  catch {
+    $('settingsTextPanel').open = true;
+    $('settingsText').focus();
+    clipboardStatus('Paste JSON into the field below and select Apply pasted settings.');
+  }
+});
+$('applySettingsText').addEventListener('click', () => applyPastedSettings($('settingsText').value));
 
 function updateTransport() {
   const available = Boolean(simulation) && !lost;
