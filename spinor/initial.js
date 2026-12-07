@@ -44,6 +44,7 @@ export function periodicPerlin(random, scale = 1) {
 }
 
 export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, relativePhases, architecture, motilityFraction = 0.1 }) {
+  if (architecture === 'c28') return initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases });
   if (architecture === 'h30') return initialH30({ grid, seed, noiseScale, noiseAmplitude, relativePhases, motilityFraction });
   if (architecture === 'h24') return initialH24({ grid, seed, noiseScale, noiseAmplitude, relativePhases });
   const random = randomFromSeed(seed);
@@ -72,6 +73,34 @@ export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, r
         write(i + 4 + 2 * k, a2 * z[k + 1], 0.3 * texture[4] + relative);
       }
     }
+  }
+  return state;
+}
+
+function initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases }) {
+  const random = randomFromSeed(seed), genetic = randomFromSeed((seed ^ 0x85ebca6b) >>> 0);
+  const physical = Array.from({ length:6 }, () => periodicPerlin(random,noiseScale));
+  const phaseOrigin = Array.from({ length:3 }, () => 2*Math.PI*random());
+  const internal = Array.from({ length:relativePhases ? 56 : 28 }, () => periodicFourierNoise(genetic,noiseScale));
+  const texture = new Float64Array(internal.length), state = new Float64Array(62*grid*grid);
+  for (let y=0;y<grid;y++) for (let x=0;x<grid;x++) {
+    const xx=x/grid, yy=y/grid, cell=62*(y*grid+x);
+    const rho=[0.45,0.10,0.40].map((v,i) => v*(1+[0.15,0.12,0.25][i]*noiseAmplitude*physical[i](xx,yy)));
+    const phase=phaseOrigin.map((v,i) => v+[0.5,0.35,0.7][i]*noiseAmplitude*physical[3+i](xx,yy));
+    const write = (j,re,im,i) => {
+      state[cell+j]=re*Math.cos(phase[i])-im*Math.sin(phase[i]);
+      state[cell+j+1]=re*Math.sin(phase[i])+im*Math.cos(phase[i]);
+    };
+    write(0,Math.sqrt(Math.max(0,rho[0])),0,0);
+    write(60,Math.sqrt(Math.max(0,rho[2])),0,2);
+    const reference=Math.sqrt(Math.max(0,rho[1]))/Math.hypot(1,noiseAmplitude);
+    write(2,reference,0,1);
+    if (noiseAmplitude === 0) continue;
+    internal.forEach((noise,i) => { texture[i]=noise(2*Math.PI*xx,2*Math.PI*yy)*(i>=28 ? 0.15 : 1); });
+    const norm=Math.hypot(...texture);
+    if (norm === 0) texture[0]=1;
+    const scale=reference*noiseAmplitude/(norm || 1);
+    for (let k=0;k<28;k++) write(4+2*k,scale*texture[k],relativePhases ? scale*texture[k+28] : 0,1);
   }
   return state;
 }

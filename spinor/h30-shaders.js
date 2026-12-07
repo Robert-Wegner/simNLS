@@ -1,6 +1,6 @@
 import { h24Shader } from './h24-shaders.js';
 
-const interaction = `
+export const fourOutputInteraction = `
   float sw = weightGain * sqrt(28.0/3.0), sb = biasGain * sqrt(28.0);
   vec3 inputQ = 2.0*q - 1.0, hidden;
   for (int j = 0; j < 3; j++) {
@@ -79,7 +79,7 @@ export function h30Shader(source) {
     .replaceAll('layer == 13', 'layer == 16')
     .replaceAll('[24]', '[30]').replaceAll('k < 24', 'k < 30');
   const start = shader.indexOf('  float sw = weightGain');
-  if (start >= 0) shader = shader.slice(0,start) + interaction + shader.slice(shader.indexOf('  c.genetic =',start));
+  if (start >= 0) shader = shader.slice(0,start) + fourOutputInteraction + shader.slice(shader.indexOf('  c.genetic =',start));
   return shader
     .replace('struct Local {', 'uniform float eta;\nuniform bool constantConversion;\nstruct Local {\n  float conversion, T;')
     .replace('c.genetic = strength *', 'c.genetic =')

@@ -110,11 +110,17 @@ export function referenceDiagnostics(state, p) {
   const area = (length / grid) ** 2;
   const shape = modelShape(p), width = shape.stride;
   const masses = [0, 0, 0];
+  const c28 = p.architecture === 'c28', sources = [0,0,0];
+  let alignment = 0;
   let potential = 0;
   for (let i = 0; i < state.length; i += width) {
     const local = coefficients(state.subarray(i, i + width), p);
     local.rho.forEach((value, j) => { masses[j] += area * value; });
     potential += area * local.energy;
+    if (c28) {
+      local.sources.forEach((value,i) => { sources[i] += area*value; });
+      alignment += area*Math.hypot(...local.B);
+    }
   }
   const spectral = fft2(state.slice(), grid, false, width);
   const d = [p.d1, p.d2, p.d3];
@@ -138,5 +144,6 @@ export function referenceDiagnostics(state, p) {
       if (Math.max(Math.abs(mx), Math.abs(my)) >= 3 * grid / 8) tail += energy;
     }
   }
-  return { masses, potential, kinetic: kineticEnergy, soc, energy: potential + kineticEnergy + soc, tail: kineticEnergy ? tail / kineticEnergy : 0 };
+  return { masses, potential, kinetic: kineticEnergy, soc, energy: potential + kineticEnergy + soc, tail: kineticEnergy ? tail / kineticEnergy : 0,
+    ...(c28 ? { sources, alignment: masses[1] > 0 ? alignment/masses[1] : 0 } : {}) };
 }

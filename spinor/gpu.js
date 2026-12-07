@@ -2,6 +2,7 @@ import { modelShape } from './model.js';
 import { display, geneVariation, physicalDiagnostic, reduce, solverShaders, spectralDiagnostic, vertex } from './shaders.js';
 import { h24Shader } from './h24-shaders.js';
 import { h30Shader } from './h30-shaders.js';
+import { c28Shader, c28TransferDiagnostic, c28ResidualDiagnostic, c28DensityDiagnostic, c28ActivityDiagnostic } from './c28-shaders.js';
 
 export class SpinorGPU {
   constructor(canvas, params, state) {
@@ -35,6 +36,18 @@ export class SpinorGPU {
       this.compile('physical', physicalDiagnostic);
       this.compile('spectral', spectralDiagnostic);
       this.compile('reduce', reduce);
+      if (params.architecture === 'c28') {
+        this.compile('c28Transfer', c28TransferDiagnostic);
+        this.compile('c28Residual', c28ResidualDiagnostic);
+        this.compile('c28Density', c28DensityDiagnostic);
+        this.compile('c28Activity', c28ActivityDiagnostic);
+        this.compile('reduceResidual', reduce.replace(
+          '  result = texelFetch(previous, at, 0) + texelFetch(previous, at+ivec2(1,0), 0)',
+          `  float maximum = max(max(texelFetch(previous,at,0).x,texelFetch(previous,at+ivec2(1,0),0).x),
+    max(texelFetch(previous,at+ivec2(0,1),0).x,texelFetch(previous,at+ivec2(1,1),0).x));
+  result = texelFetch(previous, at, 0) + texelFetch(previous, at+ivec2(1,0), 0)`)
+          .replace('at+ivec2(1,1), 0);','at+ivec2(1,1), 0);\n  result.x = maximum;'));
+      }
       this.twiddles = this.texture(gl.TEXTURE_2D);
       const weights = new Float32Array(this.grid * 2);
       for (let k = 0; k < this.grid; k++) {
@@ -62,6 +75,13 @@ export class SpinorGPU {
         }) });
       }
       this.readTarget = this.keep('Framebuffer', gl.createFramebuffer());
+      if (params.architecture === 'c28') {
+        const tex = this.texture(gl.TEXTURE_2D);
+        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA32F,this.grid,this.grid);
+        const fbo = this.framebuffer(1,() => gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0));
+        this.previousDensity = { tex,fbo };
+        this.hasPreviousDensity = false;
+      }
       gl.disable(gl.BLEND);
       this.upload(state);
     } catch (error) {
@@ -85,6 +105,7 @@ export class SpinorGPU {
     const gl = this.gl;
     if (this.params.architecture === 'h24') fragment = h24Shader(fragment);
     if (this.params.architecture === 'h30') fragment = h30Shader(fragment);
+    if (this.params.architecture === 'c28' && !name.startsWith('c28')) fragment = c28Shader(fragment);
     const build = (type, source) => {
       const shader = this.keep('Shader', gl.createShader(type));
       gl.shaderSource(shader, source);
@@ -149,6 +170,7 @@ export class SpinorGPU {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.current.tex);
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, this.grid, this.grid, layers, gl.RGBA, gl.FLOAT, packed);
     this.hasSpectrum = false;
+    this.hasPreviousDensity = false;
   }
 
   use(name) {
@@ -183,6 +205,10 @@ export class SpinorGPU {
     this.set('biasGain', '1f', p.biasGain);
     this.set('eta', '1f', p.eta);
     this.set('constantConversion', '1i', Number(p.conversion === 'constant'));
+    if (p.architecture === 'c28') {
+      for (const name of ['eta0','etaG','mu','zetaA','zetaB','epsilon2','epsilon3']) this.set(name,'1f',p[name]);
+      this.set('midpointIterations','1i',p.midpointIterations);
+    }
     this.set('fixedGenome', '1i', Number(Boolean(p.fixed)));
     if (p.fixed) this.set('fixedGenes[0]', '1fv', p.fixed);
   }
@@ -357,13 +383,13 @@ export class SpinorGPU {
     return neighbors > 0 ? { a, b, all: Math.hypot(a, b) / Math.SQRT2, neighbors } : null;
   }
 
-  reduceDiagnostic(name, bank, setup) {
+  reduceDiagnostic(name, bank, setup, reducer = 'reduce') {
     const gl = this.gl;
     this.use(name);
     this.bind('source', 0, bank.tex);
     setup();
     this.draw(this.reduction[0].fbo, this.grid);
-    this.use('reduce');
+    this.use(reducer);
     for (let i = 1; i < this.reduction.length; i++) {
       const { fbo, size } = this.reduction[i];
       this.bind('previous', 0, this.reduction[i - 1].tex, gl.TEXTURE_2D);
@@ -392,8 +418,36 @@ export class SpinorGPU {
       this.set('socEnergyScale', '1f', (this.params.nu ?? 0)*2*Math.PI/this.params.length * area/this.grid**2);
     });
     const potential = area * local;
-    return { masses: [area * m1, area * m2, area * m3], potential, kinetic,
+    let extra = {};
+    if (this.params.architecture === 'c28') {
+      const [sA,sB,sc,alignment] = this.reduceDiagnostic('c28Transfer',this.current,() => this.physicsUniforms());
+      const [residual,hiddenMass] = this.reduceDiagnostic('c28Residual',this.current,() => {
+        this.physicsUniforms();
+        this.set('duration','1f',this.params.dt);
+      },'reduceResidual');
+      extra = { sources:[area*sA,area*sB,area*sc], alignment:m2 > 0 ? alignment/m2 : 0,
+        hiddenSpinorMass:area*hiddenMass, residual };
+      if (!this.hasPreviousDensity) this.saveC28Density();
+      const {d1,d2,d3,length} = this.params;
+      const activity = this.reduceDiagnostic('c28Activity',this.current,() => {
+        this.bind('previousDensity',1,this.previousDensity.tex,this.gl.TEXTURE_2D);
+        this.set('grid','1i',this.grid);
+        this.set('currentScale','3fv',[d1,d2,d3].map(d=>d*this.grid/(2*length)));
+      });
+      const totalDensity = m1+m2+m3;
+      extra.densityChange = Array.from(activity.subarray(0,3),v=>totalDensity > 0 ? v/(2*totalDensity) : 0);
+      extra.currentMagnitude = area*activity[3];
+      this.saveC28Density();
+    }
+    return { ...extra, masses: [area * m1, area * m2, area * m3], potential, kinetic,
       soc, energy: potential + kinetic + soc, tail: kinetic ? tail / kinetic : 0 };
+  }
+
+  saveC28Density() {
+    this.use('c28Density');
+    this.bind('source',0,this.current.tex);
+    this.draw(this.previousDensity.fbo,this.grid);
+    this.hasPreviousDensity = true;
   }
 
   read(x = 0, y = 0, width = this.grid, height = this.grid) {

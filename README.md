@@ -8,6 +8,8 @@ The architecture selector also offers the H24 model from [the addendum](markdown
 
 H30 uses the same Perlin density and common-phase textures as H24. Its internal textures use smooth, seeded Fourier modes on the periodic domain with a range of spatial frequencies and directions. A separate smooth periodic angle sets the initial motility direction and avoids singular normalization of the two motility coordinates. Noise amplitude zero still gives uniform initial fields.
 
+[C28](markdown_addendum_c28.md) couples scalar and spinor material through reciprocal pair conversion, with scalar mixing, background-dependent phase shifts, and a weakly defocusing third fluid. Select C28 and reset to load its 128² grid and Δt = 0.005. Its periodic Fourier genome textures and seeded relative phases give reproducible initial conditions. The C28 views show signed transfer and coherence. Diagnostics track total mass, individual family mass changes, integrated sources, and the maximum midpoint residual for a local probe at the sampled state. Current magnitudes use periodic centered differences. Density changes compare successive diagnostic samples and are normalized by twice the total mass.
+
 ## Run the spinor simulator
 
 From the repository root, run `npm run dev` (or `node server.js`) and open <http://localhost:5173/>. Start with **Run**, or select **Step** to advance once. A browser with WebGL2 and `EXT_color_buffer_float` is required. `npm run build` (or `node build.js`) writes a static app to `spinor/dist/` for HTTP hosting.

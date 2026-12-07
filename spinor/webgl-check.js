@@ -1,6 +1,6 @@
 import { SpinorGPU } from './gpu.js';
 import { initialState } from './initial.js';
-import { controlGenome, defaults, encode, nonlinearStep, stride, h24Defaults, h30Defaults } from './model.js';
+import { controlGenome, defaults, encode, nonlinearStep, stride, h24Defaults, h30Defaults, c28Defaults } from './model.js';
 import { fft2, kinetic, referenceDiagnostics, referenceStep } from './reference.js';
 
 const output = document.getElementById('result');
@@ -220,6 +220,39 @@ try {
     if (gl.getError() !== gl.NO_ERROR) throw new Error('H30 reported a graphics error.');
   } finally {
     h30gpu.dispose();
+  }
+  const c28 = { ...c28Defaults,grid:8,length:20 };
+  const c28Initial = Float32Array.from(initialState(c28));
+  const c28gpu = new SpinorGPU(document.createElement('canvas'),c28,c28Initial);
+  try {
+    const gl = c28gpu.gl;
+    compare('C28 packed wave round trip',c28gpu.read(),c28Initial,0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,c28gpu.readTarget);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,c28gpu.current.tex,0,15);
+    const padding = new Float32Array(4);
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,padding);
+    compare('C28 final layer padding',padding,[...c28Initial.subarray(60,62),0,0],0);
+    const expected = Float64Array.from(c28Initial);
+    const local = expected.slice();
+    for (let i=0;i<local.length;i+=62) {
+      const cell=local.subarray(i,i+62);
+      nonlinearStep(cell,c28,c28.dt,cell);
+    }
+    c28gpu.local(c28.dt);
+    compare('C28 local midpoint',c28gpu.read(),local,1e-6);
+    c28gpu.upload(c28Initial);
+    for (let i=0;i<4;i++) referenceStep(expected,c28);
+    c28gpu.step(4);
+    compare('C28 complete split step',c28gpu.read(),expected,3e-6);
+    const a=c28gpu.diagnostics(), b=referenceDiagnostics(expected,c28);
+    compare('C28 diagnostic masses and energy',[...a.masses,a.energy],[...b.masses,b.energy],5e-4);
+    compare('C28 integrated transfer and coherence',[...a.sources,a.alignment],[...b.sources,b.alignment],3e-5);
+    if (!(a.residual < 5e-6)) throw new Error('C28 midpoint residual above tolerance.');
+    results.push('C28 midpoint probe residual: '+a.residual.toExponential(3));
+    for (const mode of [12,16,17,18,24,25,26,27,28,29]) c28gpu.render({mode,exposure:2,tone:2,meanDensity:[1,1,1],geneIndex:27,phaseComponent:28});
+    if (gl.getError() !== gl.NO_ERROR) throw new Error('C28 reported a graphics error.');
+  } finally {
+    c28gpu.dispose();
   }
   output.dataset.status = 'pass';
   output.textContent = ['PASS', ...results].join('\n');
