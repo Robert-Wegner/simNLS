@@ -154,7 +154,7 @@ Wave frozenAdvance(Wave u, Local c, float h) {
 }
 `;
 
-function packedPass(count, body) {
+export function packedPass(count, body) {
   const outputs = Array.from({ length: count }, (_, i) => `layout(location=${i}) out vec4 target${i};`);
   const write = Array.from({ length: count }, (_, i) => `target${i} = valueAt(baseLayer + ${i});`);
   return preamble + `

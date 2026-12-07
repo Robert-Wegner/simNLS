@@ -133,6 +133,7 @@
               <option value="h24">H24 · fully connected, 24 genes</option>
               <option value="h30">H30 · conversion and spin–orbit coupling</option>
               <option value="c28">C28 · conservative conversion and coherence</option>
+              <option value="c36">C36 · genome-controlled transport</option>
             </select>
           </label>
           <label class="wide">Model
@@ -155,6 +156,9 @@
           <div id="advanced" class="settings-grid"></div>
           <div id="h24Gains" class="settings-grid" hidden></div>
           <div id="c28Controls" class="settings-grid" hidden></div>
+          <div id="c36Controls" class="settings-grid" hidden>
+            <label class="check wide"><input type="checkbox" id="transportChiral" checked> Perpendicular transport</label>
+          </div>
           <div id="h30Controls" class="settings-grid" hidden>
             <label class="wide">Conversion mode
               <select id="conversion"><option value="neural">Neural</option><option value="constant">Constant</option></select>
@@ -168,6 +172,7 @@
           </details>
         </div>
         <p id="pending" class="notice" hidden>Reset to apply changes to the physical model.</p>
+        <button type="button" id="restoreArchitecture">Load architecture defaults</button>
         <p id="error" class="error" role="alert" hidden></p>
       </form>
       <section class="card inspection" aria-labelledby="inspect-title">

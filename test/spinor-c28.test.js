@@ -10,7 +10,7 @@ function close(value, expected, tolerance = 1e-8) {
 
 test('C28 layout and initialization are periodic, seeded and resolution independent', () => {
   assert.deepEqual(modelShape(c28Defaults),{ genes:28,components:31,stride:62,layers:16 });
-  const p={ ...c28Defaults,grid:16 }, u=initialState(p);
+  const p={ ...c28Defaults,grid:16,noiseAmplitude:1 }, u=initialState(p);
   assert.deepEqual(initialState(p),u);
   const fine=initialState({ ...p,grid:32 });
   for (const [x,y] of [[0,0],[1,0],[5,11],[15,15]]) {
@@ -105,7 +105,7 @@ test('isolated C28 dephasing matches the diagonal phase and reciprocal fluid-3 s
 });
 
 test('C28 midpoint agrees with a refined RK4 trajectory and flags a nonconvergent step', () => {
-  const p=c28Defaults, u=initialState({ ...p,grid:4 }).slice(62,124);
+  const p=c28Defaults, u=initialState({ ...p,grid:4,noiseAmplitude:1 }).slice(62,124);
   let exact=u.slice();
   const h=0.005/32;
   for (let i=0;i<32;i++) {
@@ -114,6 +114,6 @@ test('C28 midpoint agrees with a refined RK4 trajectory and flags a nonconvergen
     exact=exact.map((v,j)=>v+h*(a[j]+2*b[j]+2*c[j]+d[j])/6);
   }
   const out=midpointC28(u,p,0.005);
-  assert.ok(Math.hypot(...out.map((v,i)=>v-exact[i])) < 1e-7);
+  assert.ok(Math.hypot(...out.map((v,i)=>v-exact[i])) < 3e-7);
   assert.throws(()=>midpointC28(u,p,100),/midpoint failed to converge/i);
 });

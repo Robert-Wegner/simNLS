@@ -43,7 +43,8 @@ export function periodicPerlin(random, scale = 1) {
   };
 }
 
-export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, relativePhases, architecture, motilityFraction = 0.1 }) {
+export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, relativePhases, architecture, motilityFraction = 0.1, extraFraction = 0.08 }) {
+  if (architecture === 'c36') return initialC36({ grid, seed, noiseScale, noiseAmplitude, relativePhases },extraFraction);
   if (architecture === 'c28') return initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases });
   if (architecture === 'h30') return initialH30({ grid, seed, noiseScale, noiseAmplitude, relativePhases, motilityFraction });
   if (architecture === 'h24') return initialH24({ grid, seed, noiseScale, noiseAmplitude, relativePhases });
@@ -72,6 +73,36 @@ export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, r
         const relative = relativePhases ? 0.15 * texture[12 + k] : 0;
         write(i + 4 + 2 * k, a2 * z[k + 1], 0.3 * texture[4] + relative);
       }
+    }
+  }
+  return state;
+}
+
+function initialC36(p,fraction) {
+  const old=initialC28(p), state=new Float64Array(p.grid*p.grid*78);
+  const random=randomFromSeed((p.seed ^ 0xc36a29f1) >>> 0);
+  const textures=Array.from({ length:p.relativePhases ? 16 : 8 },()=>periodicFourierNoise(random,p.noiseScale));
+  const values=new Float64Array(textures.length);
+  for(let y=0;y<p.grid;y++) for(let x=0;x<p.grid;x++) {
+    const cell=y*p.grid+x, from=62*cell, to=78*cell;
+    state.set(old.subarray(from,from+60),to);
+    state.set(old.subarray(from+60,from+62),to+76);
+    if (fraction===0) continue;
+    let n=0;
+    for(let i=2;i<60;i++) {
+      n+=old[from+i]**2;
+      state[to+i]*=Math.sqrt(1-fraction);
+    }
+    if (n===0) continue;
+    textures.forEach((noise,i)=>{values[i]=noise(2*Math.PI*x/p.grid,2*Math.PI*y/p.grid)*(i>=8 ? 0.15 : 1);});
+    const norm=Math.hypot(...values);
+    if (norm===0) values[0]=1;
+    const scale=Math.sqrt(fraction*n)/(norm || 1), phase=Math.atan2(old[from+3],old[from+2]);
+    const c=Math.cos(phase), s=Math.sin(phase);
+    for(let k=0;k<8;k++) {
+      const re=values[k], im=values[k+8] ?? 0;
+      state[to+60+2*k]=scale*(c*re-s*im);
+      state[to+61+2*k]=scale*(s*re+c*im);
     }
   }
   return state;

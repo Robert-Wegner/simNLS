@@ -1,6 +1,7 @@
 import { SpinorGPU } from './gpu.js';
 import { initialState } from './initial.js';
-import { coefficients, controlGenome, defaults, geneNames, h24Defaults, h24Names, h30Defaults, h30Names, c28Defaults, c28Names, interactionC28 } from './model.js';
+import { coefficients, controlGenome, defaults, geneNames, h24Defaults, h24Names, h30Defaults, h30Names, c28Defaults, c28Names,
+  c36Defaults, c36Names, c36Network, interactionC28 } from './model.js';
 import { phaseDensityFloor } from './shaders.js';
 
 const $ = id => document.getElementById(id);
@@ -61,9 +62,24 @@ const geneInputs = geneNames.map((name, i) => numberField('fixedGenes', ['gene' 
 const h24Inputs = h24Names.map((name, i) => numberField('fixedGenes', ['hgene' + i, name, -1, 'any', 1], 0));
 const h30Inputs = h30Names.slice(0,28).map((name, i) => numberField('fixedGenes', ['h30gene' + i, name, -1, 'any', 1], 0));
 const c28Inputs = c28Names.map((name,i) => numberField('fixedGenes',['c28gene'+i,name,-1,'any',1],0));
-const fixedInputs = { a6: geneInputs, h24: h24Inputs, h30: h30Inputs, c28: c28Inputs };
-const architectureNames = { a6: geneNames, h24: h24Names, h30: h30Names, c28:c28Names };
-const architectureDefaults = { a6:defaults,h24:h24Defaults,h30:h30Defaults,c28:c28Defaults };
+const c36Inputs = c36Names.map((name,i) => numberField('fixedGenes',['c36gene'+i,name,-1,'any',1],0));
+const fixedInputs = { a6: geneInputs, h24: h24Inputs, h30: h30Inputs, c28: c28Inputs, c36:c36Inputs };
+const architectureNames = { a6: geneNames, h24: h24Names, h30: h30Names, c28:c28Names, c36:c36Names };
+const architectureDefaults = { a6:defaults,h24:h24Defaults,h30:h30Defaults,c28:c28Defaults,c36:c36Defaults };
+const isConversion = architecture => architecture === 'c28' || architecture === 'c36';
+const transportViews = [
+  'Vector potential magnitude |A|','Fluid 1 mechanical current','Fluid 3 mechanical current','Mechanical current difference',
+  'Fluid 1 transport current','Fluid 3 transport current','Vector potential curl','Parallel output','Perpendicular output',
+  'Spinor transport force','Gradient adjoint divergence',
+];
+const transportOptions=document.createElement('optgroup');
+transportOptions.label='C36 transport';
+transportOptions.hidden=true;
+transportViews.forEach((name,i)=>transportOptions.append(new Option(name,30+i)));
+$('view').append(transportOptions);
+legends.push('Brightness · |A|',...Array(5).fill('Hue · current direction   Brightness · current magnitude'),
+  ...Array(3).fill('Blue · negative   Gray · zero   Orange · positive'),
+  'Brightness · spinor force magnitude','Blue · negative   Gray · zero   Orange · positive');
 const c28Fields = [
   ['epsilon2','Spinor offset ε₂',-20], ['epsilon3','Fluid 3 offset ε₃',-20],
   ['eta0','Scalar mixing η₀',0], ['etaG','Genetic scalar mixing ηg',0], ['mu','Phase disruption μ',0],
@@ -72,6 +88,9 @@ const c28Fields = [
 ];
 const neuralFields = [['weightGain', 'Weight gain', 0], ['biasGain', 'Bias gain', 0]];
 const h30Fields = [['eta', 'Conversion η', 0], ['nu', 'Spin–orbit ν', 0], ['motilityFraction', 'Initial motility fraction', 0, 'any', 1]];
+const c36Fields = [['transportStrength','Transport strength',0], ['transportLength','Transport length',1e-12],
+  ['transport3Ratio','Fluid 3 transport ratio',''], ['transportMidpointIterations','Transport midpoint iterations',1,'1',24]];
+for (const field of c36Fields) numberField('c36Controls',field,c36Defaults[field[0]]);
 for (const field of c28Fields) numberField('c28Controls',field,c28Defaults[field[0]]);
 let settingsArchitecture='a6', legacyPhysical;
 for (const field of neuralFields) {
@@ -80,7 +99,7 @@ for (const field of neuralFields) {
 for (const field of h30Fields) {
   numberField('h30Controls', field, h30Defaults[field[0]]);
 }
-const numericalSettingIds = [...basic,...advanced,...neuralFields,...h30Fields,...c28Fields].map(([id]) => id);
+const numericalSettingIds = [...basic,...advanced,...neuralFields,...h30Fields,...c28Fields,...c36Fields].map(([id]) => id);
 const settingsFormat = 'spinor-nls-settings-v1';
 
 let simulation, parameters, initial, history = [];
@@ -100,10 +119,10 @@ function resetPerformance() {
 function presetControls() {
   const mode = $('preset').value;
   const architecture = $('architecture').value;
-  const dense = architecture !== 'a6', h30 = architecture === 'h30', c28 = architecture === 'c28';
+  const dense = architecture !== 'a6', h30 = architecture === 'h30', c28 = isConversion(architecture), c36 = architecture === 'c36';
   $('lambda').disabled = mode === 'decoupled';
   $('preset').querySelector('option[value="decoupled"]').textContent = h30
-    ? 'No local coupling (λ = η = 0)' : c28 ? 'No neural coupling (λ = ηg = 0)' : 'Decoupled baseline (λ = 0)';
+    ? 'No local coupling (λ = η = 0)' : c36 ? 'No neural coupling or transport' : c28 ? 'No neural coupling (λ = ηg = 0)' : 'Decoupled baseline (λ = 0)';
   $('fixedSettings').hidden = mode !== 'fixed';
   for (const [id, inputs] of Object.entries(fixedInputs)) {
     for (const input of inputs) {
@@ -114,6 +133,10 @@ function presetControls() {
   $('h24Gains').hidden = !dense;
   $('h30Controls').hidden = !h30;
   $('c28Controls').hidden = !c28;
+  $('c36Controls').hidden = !c36;
+  for (const [id] of c36Fields) $(id).disabled = !c36;
+  $('transportChiral').disabled = !c36;
+  $('transportStrength').disabled = !c36 || mode === 'decoupled';
   for (const [id] of c28Fields) $(id).disabled = !c28;
   $('etaG').disabled = !c28 || mode === 'decoupled';
   $('s3').disabled = $('s3').parentElement.hidden = c28;
@@ -129,15 +152,20 @@ function readParameters() {
   const mode = $('preset').value;
   const architecture = $('architecture').value;
   const values = Object.fromEntries([...basic, ...advanced].map(([id]) => [id, $(id).valueAsNumber]));
-  const c28 = architecture === 'c28'
+  const c28 = isConversion(architecture)
     ? Object.fromEntries(c28Fields.map(([id]) => [id,$(id).valueAsNumber])) : {};
-  if (architecture === 'c28' && !(c28.zetaB**2 < values.a2*values.a3)) {
-    throw new Error('C28 requires ζB² < a₂a₃. Reduce ζB or increase a₂ or a₃.');
+  if (isConversion(architecture) && !(c28.zetaB**2 < values.a2*values.a3)) {
+    throw new Error('Pair conversion requires ζB² < a₂a₃. Reduce ζB or increase a₂ or a₃.');
   }
-  if (mode === 'decoupled' && architecture === 'c28') c28.etaG = 0;
+  if (mode === 'decoupled' && isConversion(architecture)) c28.etaG = 0;
+  const c36 = architecture === 'c36' ? Object.fromEntries(c36Fields.map(([id])=>[id,$(id).valueAsNumber])) : {};
+  if (architecture === 'c36') {
+    c36.transportChiral=$('transportChiral').checked;
+    if (mode === 'decoupled') c36.transportStrength=0;
+  }
   const fixed = mode === 'fixed' ? fixedInputs[architecture].map(input => input.valueAsNumber) : null;
   if (fixed && Math.hypot(...fixed) > 1) throw new Error('The fixed genome must have Euclidean norm at most 1.');
-  return { ...values, ...c28, architecture, weightGain: $('weightGain').valueAsNumber, biasGain: $('biasGain').valueAsNumber,
+  return { ...values, ...c28, ...c36, architecture, weightGain: $('weightGain').valueAsNumber, biasGain: $('biasGain').valueAsNumber,
     ...(architecture === 'h30' ? { eta: mode === 'decoupled' ? 0 : $('eta').valueAsNumber,
       nu: $('nu').valueAsNumber, motilityFraction: $('motilityFraction').valueAsNumber, conversion: $('conversion').value } : {}),
     grid: Number($('grid').value), relativePhases: $('relativePhases').checked,
@@ -157,11 +185,12 @@ function settingsJson() {
   const config = readParameters();
   const { architecture, mode, grid, length, dt, seed, noiseScale, noiseAmplitude, relativePhases, fixed } = config;
   const physical = ['d1','d2','d3','a1','b1','a2','a3','r1','r2','r3','lambda'];
-  if (architecture !== 'c28') physical.push('s3');
+  if (!isConversion(architecture)) physical.push('s3');
   if (architecture === 'a6') physical.push('gain','center');
   else physical.push('weightGain','biasGain');
   if (architecture === 'h30') physical.push(...h30Fields.map(([id]) => id),'conversion');
-  if (architecture === 'c28') physical.push(...c28Fields.map(([id]) => id));
+  if (isConversion(architecture)) physical.push(...c28Fields.map(([id]) => id));
+  if (architecture === 'c36') physical.push(...c36Fields.map(([id])=>id),'transportChiral');
   return JSON.stringify({ format: settingsFormat, architecture, mode, grid, length, dt, seed,
     noiseScale, noiseAmplitude, relativePhases, batch: Number($('batch').value),
     ...Object.fromEntries(physical.map(id => [id,config[id]])), ...(fixed ? { fixed } : {}) },null,2);
@@ -176,22 +205,23 @@ function applySettingsText(text) {
   if (!isObject(parsed)) throw new Error('Settings must be a JSON object.');
   const patch = Object.hasOwn(parsed,'parameters') ? parsed.parameters : parsed;
   if (!isObject(patch)) throw new Error('The parameters field must be a JSON object.');
-  const known = new Set([...numericalSettingIds,'format','architecture','mode','grid','batch','relativePhases','conversion','fixed']);
+  const known = new Set([...numericalSettingIds,'format','architecture','mode','grid','batch','relativePhases','transportChiral','conversion','fixed']);
   const unknown = Object.keys(patch).find(id => !known.has(id));
   if (unknown) throw new Error(`Unknown setting "${unknown}".`);
   if (Object.hasOwn(patch,'format') && patch.format !== settingsFormat) throw new Error('Unsupported settings format.');
   const architecture = Object.hasOwn(patch,'architecture') ? patch.architecture : $('architecture').value;
   if (typeof architecture !== 'string' || !Object.hasOwn(architectureDefaults,architecture)) {
-    throw new Error('Architecture must be a6, h24, h30, or c28.');
+    throw new Error('Architecture must be a6, h24, h30, c28, or c36.');
   }
   const mode = Object.hasOwn(patch,'mode') ? patch.mode
-    : Array.isArray(patch.fixed) ? 'fixed' : $('preset').value;
+    : Array.isArray(patch.fixed) ? 'fixed' : architecture !== settingsArchitecture && isConversion(architecture)
+      ? architectureDefaults[architecture].mode : $('preset').value;
   if (!['dynamic','fixed','decoupled'].includes(mode)) throw new Error('Mode must be dynamic, fixed, or decoupled.');
   if (Object.hasOwn(patch,'grid') && ![...$('grid').options].some(option => Number(option.value) === patch.grid)) {
     throw new Error('Grid must be one of the sizes listed in Run settings.');
   }
-  if (Object.hasOwn(patch,'relativePhases') && typeof patch.relativePhases !== 'boolean') {
-    throw new Error('relativePhases must be true or false.');
+  for(const key of ['relativePhases','transportChiral']) {
+    if (Object.hasOwn(patch,key) && typeof patch[key] !== 'boolean') throw new Error(`${key} must be true or false.`);
   }
   if (Object.hasOwn(patch,'conversion') && !['neural','constant'].includes(patch.conversion)) {
     throw new Error('Conversion must be neural or constant.');
@@ -215,10 +245,9 @@ function applySettingsText(text) {
       throw new Error('The current fixed genome must have finite coordinates and norm at most 1.');
     }
   }
-  if (architecture === 'c28') {
-    const a3 = patch.a3 ?? (architecture !== settingsArchitecture ? c28Defaults.a3 : $('a3').valueAsNumber);
-    const a2 = patch.a2 ?? $('a2').valueAsNumber, zetaB = patch.zetaB ?? $('zetaB').valueAsNumber;
-    if (!(zetaB**2 < a2*a3)) throw new Error('C28 requires ζB² < a₂a₃.');
+  if (isConversion(architecture)) {
+    const effective=key=>patch[key] ?? (architecture !== settingsArchitecture ? architectureDefaults[architecture][key] : $(key).valueAsNumber);
+    if (!(effective('zetaB')**2 < effective('a2')*effective('a3'))) throw new Error('Pair conversion requires ζB² < a₂a₃.');
   }
   if (architecture !== settingsArchitecture) {
     $('architecture').value = architecture;
@@ -229,6 +258,7 @@ function applySettingsText(text) {
     if (Object.hasOwn(patch,id)) $(id).value = patch[id];
   }
   if (Object.hasOwn(patch,'relativePhases')) $('relativePhases').checked = patch.relativePhases;
+  if (Object.hasOwn(patch,'transportChiral')) $('transportChiral').checked = patch.transportChiral;
   if (Array.isArray(patch.fixed)) inputs.forEach((input,i) => { input.value = patch.fixed[i]; });
   presetControls();
   $('pending').hidden = false;
@@ -330,13 +360,14 @@ function reset() {
 function finite(values) {
   return [values.energy, values.kinetic, values.potential, values.tail, ...values.masses,
     ...(values.sources ?? []), ...(values.densityChange ?? []), values.currentMagnitude ?? 0,
-    values.residual ?? 0].every(Number.isFinite);
+    values.residual ?? 0, values.transportResidual ?? 0, ...(values.canonicalMomentum ?? []),
+    ...(values.meanMechanicalCurrent ?? [])].every(Number.isFinite);
 }
 
 function record(values) {
   const { masses, energy, potential, kinetic, soc, tail } = values;
   const h30 = parameters.architecture === 'h30';
-  const c28 = parameters.architecture === 'c28';
+  const c28 = isConversion(parameters.architecture), c36 = parameters.architecture === 'c36';
   const exchange = h30 && parameters.eta > 0;
   const scalarMass = masses[0]+masses[2], initialScalar = initial.masses[0]+initial.masses[2];
   const scalarMassDrift = (scalarMass-initialScalar)/Math.max(initialScalar,1e-30);
@@ -349,7 +380,9 @@ function record(values) {
     ...(h30 ? { soc, scalarMass, scalarMassDrift } : {}),
     ...(c28 ? { totalMass,totalMassDrift,sources:values.sources,alignment:values.alignment,
       hiddenSpinorMass:values.hiddenSpinorMass,residual:values.residual,
-      densityChange:values.densityChange,currentMagnitude:values.currentMagnitude } : {}) };
+      densityChange:values.densityChange,currentMagnitude:values.currentMagnitude } : {}),
+    ...(c36 ? { transport:values.transport,transportResidual:values.transportResidual,
+      canonicalMomentum:values.canonicalMomentum,meanMechanicalCurrent:values.meanMechanicalCurrent } : {}) };
   if (history.at(-1)?.step === completed) history[history.length - 1] = snapshot;
   else history.push(snapshot);
   lastSample = performance.now();
@@ -376,6 +409,12 @@ function record(values) {
   $('spectral').replaceChildren(...entries([
     ['Kinetic energy', kinetic.toPrecision(6)], ['Local energy', potential.toPrecision(6)],
     ...(h30 ? [['Spin–orbit energy', soc.toPrecision(6)]] : []),
+    ...(c36 ? [
+      ['Transport energy correction',values.transport.toExponential(3)],
+      ['Transport midpoint residual',values.transportResidual.toExponential(3)],
+      ['Canonical momentum (x, y)',values.canonicalMomentum.map(x=>x.toExponential(2)).join(', ')],
+      ['Mean mechanical current (x, y)',values.meanMechanicalCurrent.map(x=>x.toExponential(2)).join(', ')],
+    ] : []),
     ...(c28 ? [
       ...values.sources.map((v,i) => [['∫ Transfer A','∫ Transfer B','∫ Scalar transfer'][i],v.toExponential(3)]),
       ['Mass-weighted alignment',masses[1] > 0 ? values.alignment.toFixed(5) : '—'],
@@ -413,7 +452,7 @@ function inspect(step = completed) {
   const physicalX = x * length / grid, physicalY = y * length / grid;
   $('position').textContent = `x ${physicalX.toFixed(2)} · y ${physicalY.toFixed(2)} · step ${step}`;
   const show = value => value.toPrecision(5);
-  const h30 = parameters.architecture === 'h30', c28 = parameters.architecture === 'c28';
+  const h30 = parameters.architecture === 'h30', c28 = isConversion(parameters.architecture), c36 = parameters.architecture === 'c36';
   const names = architectureNames[parameters.architecture];
   const values = [
     ...cell.rho.map((value, i) => [['ρ₁', 'n', 'ρ₃'][i], show(value)]),
@@ -426,7 +465,7 @@ function inspect(step = completed) {
       variation ? show(h30 ? variation.a : variation.all) : '—'],
     ...(h30 ? [['Motility change per unit distance', variation ? show(variation.b) : '—']] : []),
     ['Neighbors used for variation', variation ? `${variation.neighbors} / 4` : '—'],
-    ...cell.coupling.map((value, i) => [['G₁₂', 'G₁₃', 'G₂₃', 'Gc'][i], show(value)]),
+    ...cell.coupling.map((value, i) => [['G₁₂', 'G₁₃', 'G₂₃', 'Gc','G∥','G⊥'][i], show(value)]),
     ['Genetic V₁', show(cell.genetic[0])], ['Genetic V₃', show(cell.genetic[1])], ['Interaction energy', show(cell.W)],
   ];
   if (parameters.architecture !== 'a6') {
@@ -442,11 +481,15 @@ function inspect(step = completed) {
       ['Frequency shift moment D/n',cell.rho[1] > 0 ? show(cell.DZ/cell.rho[1]) : '—'],
       ...cell.sources.map((value,i) => [['Pair transfer A','Pair transfer B','Scalar transfer'][i],show(value)]));
     for (const q of [[0.2,0.1,0.3],[0.8,0.1,0.3],[0.8,0.5,0.1]]) {
-      const prediction = cell.rho[1] > 1e-8 ? interactionC28(q,cell.theta,parameters,0).coupling.map(show).join(', ') : '—';
+      const prediction = cell.rho[1] > 1e-8 ? (c36 ? c36Network : interactionC28)(q,cell.theta,parameters,0).coupling.map(show).join(', ') : '—';
       values.push([`Couplings at q = (${q.join(', ')})`,prediction]);
     }
   }
   const mode = Number($('view').value);
+  if (c36 && mode>=30) {
+    const [xValue,yValue,,vector]=simulation.readTransport(x,y,mode);
+    values.push([transportViews[mode-30],vector ? `${show(xValue)}, ${show(yValue)}` : show(xValue)]);
+  }
   if (mode >= 13 && mode <= 16) {
     const component = Number($('phaseComponent').value);
     const offset = mode === 13 ? 0 : mode === 14 ? wave.length - 2 : 2 + 2 * component;
@@ -463,7 +506,7 @@ function inspect(step = completed) {
   if (parameters.architecture !== 'a6') {
     const k = Number($('selectedGene').value);
     const genes = h30 || c28 ? 28 : 24, outputBias = h30 || c28 ? 24 : 21;
-    const scale = k >= genes ? 1 : (k < 9 || (k >= 12 && k < outputBias))
+    const scale = !c36 && k >= genes ? 1 : (k < 9 || (k >= 12 && k < outputBias) || (c36 && k>=28 && k<34))
       ? parameters.weightGain*Math.sqrt(genes/3) : parameters.biasGain*Math.sqrt(genes);
     values.push(['Selected gene', names[k]], ['Effective value', cell.rho[1] > 1e-8 ? show(cell.theta[k]*scale) : '—']);
   }
@@ -596,12 +639,19 @@ $('settings').addEventListener('change', event => {
   if (event.target.id === 'preset') presetControls();
   if (event.target.id === 'architecture') {
     const architecture = $('architecture').value, selected = architectureDefaults[architecture];
-    const physical = ['d3','a3','lambda'];
-    if (architecture === 'c28') {
-      legacyPhysical = physical.map(id => $(id).value);
-      physical.forEach(id => { $(id).value = selected[id]; });
-    } else if (settingsArchitecture === 'c28') {
-      physical.forEach((id,i) => { $(id).value = legacyPhysical[i]; });
+    if (isConversion(architecture)) {
+      if (!isConversion(settingsArchitecture)) {
+        legacyPhysical={ values:numericalSettingIds.map(id=>$(id).value), batch:$('batch').value,
+          phases:$('relativePhases').checked, preset:$('preset').value };
+      }
+      loadArchitectureDefaults(architecture);
+    } else if (isConversion(settingsArchitecture) && legacyPhysical) {
+      numericalSettingIds.forEach((id,i)=>{$(id).value=legacyPhysical.values[i];});
+      $('batch').value=legacyPhysical.batch;
+      $('relativePhases').checked=legacyPhysical.phases;
+      $('preset').value=legacyPhysical.preset;
+      presetControls();
+      resetPerformance();
     }
     settingsArchitecture = architecture;
     $('grid').value = selected.grid;
@@ -610,6 +660,21 @@ $('settings').addEventListener('change', event => {
   }
   if (event.target.id !== 'batch') $('pending').hidden = false;
 });
+
+function loadArchitectureDefaults(architecture) {
+  const p=architectureDefaults[architecture];
+  for(const id of numericalSettingIds) if(Object.hasOwn(p,id)) $(id).value=p[id];
+  $('grid').value=p.grid;
+  $('batch').value=p.batch ?? 1;
+  $('relativePhases').checked=p.relativePhases;
+  $('transportChiral').checked=p.transportChiral ?? true;
+  $('preset').value=p.mode ?? 'dynamic';
+  if (architecture==='h30') $('conversion').value=p.conversion;
+  presetControls();
+  resetPerformance();
+  $('pending').hidden=false;
+}
+$('restoreArchitecture').addEventListener('click',()=>loadArchitectureDefaults($('architecture').value));
 
 function configureArchitectureViews(architecture) {
     const names = architectureNames[architecture], dense = architecture !== 'a6', h30 = architecture === 'h30';
@@ -628,10 +693,13 @@ function configureArchitectureViews(architecture) {
     $('view').querySelector('option[value="12"]').textContent = h30 ? 'Neural gene variation' : 'All gene variation';
     $('h30Views').hidden = !h30;
     $('h30Views').disabled = !h30;
-    const c28 = architecture === 'c28', mode = Number($('view').value);
+    const c28 = isConversion(architecture), c36 = architecture === 'c36', mode = Number($('view').value);
     $('c28Views').hidden = !c28;
     $('c28Views').disabled = !c28;
-    if ($('view').selectedOptions[0]?.disabled || (!h30 && mode >= 19 && mode <= 23) || (!c28 && mode >= 24)) $('view').value = '0';
+    transportOptions.hidden=!c36;
+    transportOptions.disabled=!c36;
+    if ($('view').selectedOptions[0]?.disabled || (!h30 && mode >= 19 && mode <= 23)
+        || (!c28 && mode >= 24 && mode <= 29) || (!c36 && mode >= 30)) $('view').value = '0';
     $('view').dispatchEvent(new Event('input'));
 }
 $('newSeed').addEventListener('click', () => {
@@ -707,13 +775,15 @@ $('json').addEventListener('click', () => download('json', 'application/json',
   JSON.stringify({ model: 'spinor-nls-a6', parameters, diagnostics: history }, null, 2)));
 $('csv').addEventListener('click', () => {
   const h30 = parameters.architecture === 'h30';
-  const c28 = parameters.architecture === 'c28';
+  const c28 = isConversion(parameters.architecture), c36 = parameters.architecture === 'c36';
   const header = 'step,time,mass1,mass2,mass3,energy,potential,kinetic,kinetic_tail_fraction,relative_mass1,relative_mass2,relative_mass3,relative_energy'
     + (h30 ? ',soc_energy,scalar_mass,relative_scalar_mass' : '')
-    + (c28 ? ',total_mass,relative_total_mass,transfer_a,transfer_b,scalar_transfer,alignment,hidden_spinor_mass,midpoint_residual,current_magnitude,density_change1,density_change2,density_change3' : '');
+    + (c28 ? ',total_mass,relative_total_mass,transfer_a,transfer_b,scalar_transfer,alignment,hidden_spinor_mass,midpoint_residual,current_magnitude,density_change1,density_change2,density_change3' : '')
+    + (c36 ? ',transport_energy,transport_residual,canonical_px,canonical_py,mean_mechanical_jx,mean_mechanical_jy' : '');
   const rows = history.map(v => [v.step, v.time, ...v.masses, v.energy, v.potential, v.kinetic, v.tail, ...v.drift, v.energyDrift,
     ...(h30 ? [v.soc, v.scalarMass, v.scalarMassDrift] : []),
-    ...(c28 ? [v.totalMass,v.totalMassDrift,...v.sources,v.alignment,v.hiddenSpinorMass,v.residual,v.currentMagnitude,...v.densityChange] : [])].join(','));
+    ...(c28 ? [v.totalMass,v.totalMassDrift,...v.sources,v.alignment,v.hiddenSpinorMass,v.residual,v.currentMagnitude,...v.densityChange] : []),
+    ...(c36 ? [v.transport,v.transportResidual,...v.canonicalMomentum,...v.meanMechanicalCurrent] : [])].join(','));
   download('csv', 'text/csv', [header, ...rows].join('\n'));
 });
 new ResizeObserver(() => {

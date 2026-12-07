@@ -19,15 +19,20 @@ export const h30Defaults = Object.freeze({ ...h24Defaults, architecture: 'h30', 
 export const h30Names = [...h24Names.slice(0, 21), 'W2[3,0]', 'W2[3,1]', 'W2[3,2]',
   ...Array.from({ length: 4 }, (_, i) => `b2[${i}]`), 'Motility x', 'Motility y'];
 export const c28Names = h30Names.slice(0,28);
-export const c28Defaults = Object.freeze({ ...h24Defaults, architecture: 'c28', d3: 3, a3: 0.35,
-  epsilon2: -0.25, epsilon3: -0.9, lambda: 1.5, eta0: 0.06, etaG: 0.20, mu: 1.4,
-  zetaA: 0.40, zetaB: 0.18, midpointIterations: 6 });
+export const c28Defaults = Object.freeze({ ...h24Defaults, architecture: 'c28', mode: 'dynamic',
+  grid: 256, length: 128, dt: 0.01, seed: 420, noiseScale: 8, noiseAmplitude: 3, batch: 10,
+  d1: 0.5, d2: 0.45, d3: 1, a1: 1.515, b1: 1.6, a2: 1.3, a3: 0.25, r3: 0.4,
+  epsilon2: -0.25, epsilon3: -0.55, lambda: 3, eta0: 0.04, etaG: 0.16, mu: 0.8,
+  zetaA: 0.35, zetaB: 0.22, midpointIterations: 8 });
+export const c36Defaults = Object.freeze({ ...c28Defaults, architecture: 'c36', dt: 0.005,
+  transportStrength: 0.8, transportLength: 2, transport3Ratio: -0.5, transportChiral: true, transportMidpointIterations: 8 });
+export const c36Names = [...c28Names,'W2[4,0]','W2[4,1]','W2[4,2]','W2[5,0]','W2[5,1]','W2[5,2]','b2[4]','b2[5]'];
 export const c28Frequencies = [0, ...Array.from({ length:14 }, (_, j) => {
   const frequency = 0.35 + 0.65*j/13;
   return [frequency,-frequency];
 }).flat()];
 export function modelShape(p) {
-  const genes = p.architecture === 'c28' ? 28 : p.architecture === 'h30' ? 30 : p.architecture === 'h24' ? 24 : 6;
+  const genes = ({ a6:6, h24:24, h30:30, c28:28, c36:36 })[p.architecture] ?? 6;
   return { genes, components: genes + 3, stride: 2 * (genes + 3), layers: (genes + 4) / 2 };
 }
 
@@ -79,8 +84,12 @@ export function interactionC28(q, theta, p, coherence) {
   return denseInteraction(q, theta, p, true, coherence, true);
 }
 
-function denseInteraction(q, theta, p, h30, coherence, c28 = false) {
-  const count = h30 ? 28 : 24, outputs = h30 ? 4 : 3;
+export function c36Network(q,theta,p,coherence = 0, transportAdjoint = null) {
+  return denseInteraction(q,theta,p,true,coherence,true,true,transportAdjoint);
+}
+
+function denseInteraction(q, theta, p, h30, coherence, c28 = false, c36 = false, transportAdjoint = null) {
+  const count = h30 ? 28 : 24, outputs = c36 ? 6 : h30 ? 4 : 3;
   const strength = h30 ? p.lambda : 1;
   const constant = h30 && !c28 && p.conversion === 'constant';
   const sw = p.weightGain * Math.sqrt(count / 3), sb = p.biasGain * Math.sqrt(count);
@@ -88,24 +97,28 @@ function denseInteraction(q, theta, p, h30, coherence, c28 = false) {
   const hidden = Array.from({ length: 3 }, (_, j) => Math.tanh(
     sb * theta[9 + j] + sw * input.reduce((sum, value, i) => sum + theta[3*j+i] * value, 0),
   ));
+  const row = j => c36 && j >= 4 ? 28+3*(j-4) : 12+3*j;
+  const bias = j => c36 && j >= 4 ? 34+j-4 : h30 ? 24+j : 21+j;
   const coupling = Array.from({ length: outputs }, (_, j) => j === 3 && constant ? 1 : Math.tanh(
-    sb * theta[12+3*outputs+j] + sw * hidden.reduce((sum, value, i) => sum + theta[12+3*j+i] * value, 0),
+    sb * theta[bias(j)] + sw * hidden.reduce((sum, value, i) => sum + theta[row(j)+i] * value, 0),
   ));
-  const weight = [strength*q[0], strength*q[0]*q[2], strength*q[2]];
-  if (h30) weight.push(constant ? 0 : (c28 ? p.etaG : p.eta) * coherence);
+  const weight = transportAdjoint ? [0,0,0,0,...transportAdjoint] : [strength*q[0], strength*q[0]*q[2], strength*q[2]];
+  if (!transportAdjoint && h30) weight.push(constant ? 0 : (c28 ? p.etaG : p.eta) * coherence);
+  if (!transportAdjoint && c36) weight.push(0,0);
   const delta2 = coupling.map((value, i) => weight[i] * (1 - value * value));
   const delta1 = hidden.map((value, j) => (1 - value * value) *
-    delta2.reduce((sum, delta, i) => sum + sw * theta[12+3*i+j] * delta, 0));
-  const dq = [strength*(coupling[0]+q[2]*coupling[1]), 0, strength*(coupling[2]+q[0]*coupling[1])];
+    delta2.reduce((sum, delta, i) => sum + sw * theta[row(i)+j] * delta, 0));
+  const dq = transportAdjoint ? [0,0,0] : [strength*(coupling[0]+q[2]*coupling[1]), 0, strength*(coupling[2]+q[0]*coupling[1])];
   for (let i = 0; i < 3; i++) {
     for (let j = 0; j < 3; j++) dq[i] += 2 * sw * theta[3*j+i] * delta1[j];
   }
   const dg = [
     ...delta1.flatMap(delta => input.map(value => sw * delta * value)),
     ...delta1.map(delta => sb * delta),
-    ...delta2.flatMap(delta => hidden.map(value => sw * delta * value)),
-    ...delta2.map(delta => sb * delta),
+    ...delta2.slice(0,4).flatMap(delta => hidden.map(value => sw * delta * value)),
+    ...delta2.slice(0,4).map(delta => sb * delta),
   ];
+  if (c36) dg.push(...delta2.slice(4).flatMap(delta => hidden.map(value=>sw*delta*value)),...delta2.slice(4).map(delta=>sb*delta));
   if (h30 && !c28) dg.push(0, 0);
   return { coupling, F: coupling.reduce((sum, value, i) => sum + weight[i] * value, constant ? p.eta * coherence : 0), dq, dg };
 }
@@ -117,10 +130,10 @@ export function coefficients(u, p) {
   const q = rho.map((value, i) => value / (r[i] + value));
   const slope = r.map((value, i) => value / (value + rho[i]) ** 2);
   const theta = decode(u, n);
-  const h30 = p.architecture === 'h30', c28 = p.architecture === 'c28', genes = p.fixed ?? theta;
+  const h30 = p.architecture === 'h30', c36 = p.architecture === 'c36', c28 = p.architecture === 'c28' || c36, genes = p.fixed ?? theta;
   const last = u.length - 2;
   const C = h30 || c28 ? 2 * (u[0]*u[last] + u[1]*u[last+1]) : 0;
-  const { F, coupling, dq, dg } = c28 ? interactionC28(q, genes, p, C) : h30 ? interactionH30(q, genes, p, C)
+  const { F, coupling, dq, dg } = c36 ? c36Network(q,genes,p,C) : c28 ? interactionC28(q, genes, p, C) : h30 ? interactionH30(q, genes, p, C)
     : (p.architecture === 'h24' ? interactionH24 : interaction)(q, genes, p);
   const strength = h30 || c28 ? 1 : p.lambda;
   const T = h30 ? p.eta*q[1]*coupling[3] : 0;
@@ -131,11 +144,11 @@ export function coefficients(u, p) {
   const W = strength * q[1] * F;
   if (c28) {
     let br = 0, bi = 0, DZ = 0;
-    for (let k=0;k<29;k++) {
+    for (let k=0;k<=theta.length;k++) {
       const re = u[2+2*k], im = u[3+2*k];
       br += re*re-im*im;
       bi += 2*re*im;
-      DZ += c28Frequencies[k]*(re*re+im*im);
+      DZ += genomicFrequency(k)*(re*re+im*im);
     }
     const [x,y,zr,zi] = [u[0],u[1],u[last],u[last+1]];
     const pr = p.zetaA*(x*x-y*y)+p.zetaB*(zr*zr-zi*zi);
@@ -208,22 +221,23 @@ export function frozenAdvance(u, { V1, V3, alpha, b, T = 0 }, h, out = new Float
 }
 
 export function nonlinearStep(u, p, h, out, half = new Float64Array(u.length)) {
-  if (p.architecture === 'c28') return midpointC28(u,p,h,out);
+  if (p.architecture === 'c28' || p.architecture === 'c36') return midpointC28(u,p,h,out);
   frozenAdvance(u, coefficients(u, p), h / 2, half);
   return frozenAdvance(u, coefficients(half, p), h, out);
 }
 
 export function c28Rate(u,p) {
   const c = coefficients(u,p), rate = new Float64Array(u.length);
+  const last = u.length-2;
   function write(j, diagonal, other, mix, lr, li) {
     const re = u[j], im = u[j+1];
     rate[j] = diagonal*im + mix*u[other+1] + li*re-lr*im;
     rate[j+1] = -diagonal*re - mix*u[other] - lr*re-li*im;
   }
-  write(0,c.V1,60,c.T,p.zetaA*c.B[0],p.zetaA*c.B[1]);
-  write(60,c.V3,0,c.T,p.zetaB*c.B[0],p.zetaB*c.B[1]);
-  for (let k=0;k<29;k++) {
-    write(2+2*k,c.alpha+c.phaseShift*c28Frequencies[k],2,k ? c.b[k-1] : 0,...c.P);
+  write(0,c.V1,last,c.T,p.zetaA*c.B[0],p.zetaA*c.B[1]);
+  write(last,c.V3,0,c.T,p.zetaB*c.B[0],p.zetaB*c.B[1]);
+  for (let k=0;k<=c.b.length;k++) {
+    write(2+2*k,c.alpha+c.phaseShift*genomicFrequency(k),2,k ? c.b[k-1] : 0,...c.P);
     if (k) {
       rate[2] += c.b[k-1]*u[3+2*k];
       rate[3] -= c.b[k-1]*u[2+2*k];
@@ -231,6 +245,9 @@ export function c28Rate(u,p) {
   }
   return rate;
 }
+
+const extraFrequencies = [0.35,-0.35,0.55,-0.55,0.75,-0.75,0.95,-0.95];
+function genomicFrequency(k) { return k < 29 ? c28Frequencies[k] : extraFrequencies[k-29]; }
 
 export function midpointC28(u,p,h,out = new Float64Array(u.length)) {
   const tolerance = 1e-12*Math.max(1,Math.hypot(...u));

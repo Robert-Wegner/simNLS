@@ -177,3 +177,22 @@ void main() {
   result=vec4(sqrt(error/max(1.0,n+dot(u.first,u.first)+dot(u.third,u.third))),n < geneVisibilityDensity ? n : 0.0,0,0);
 }
 `;
+
+export function c36LocalShape(source) {
+  return source
+    .replaceAll('z[29]','z[37]').replaceAll('i < 29','i < 37')
+    .replaceAll('i < 14; i++) {\n    a = texelFetch','i < 18; i++) {\n    a = texelFetch')
+    .replaceAll('ivec3(at, 15), 0).xy','ivec3(at, 19), 0).xy').replaceAll('layer == 15','layer == 19')
+    .replaceAll('theta[28]','theta[36]').replaceAll('genes[28]','genes[36]')
+    .replaceAll('fixedGenes[28]','fixedGenes[36]').replaceAll('otherGenes[28]','otherGenes[36]').replaceAll('b[28]','b[36]')
+    .replaceAll('k<29','k<37').replaceAll('k < 29','k < 37')
+    .replaceAll('k < 28','k < 36').replace('sumSquared / (28.0 * neighbors)','sumSquared / (36.0 * neighbors)')
+    .replace('  if (k == 0) return 0.0;', `  if (k == 0) return 0.0;
+  if (k >= 29) {
+    float appended = 0.35+0.20*float((k-29)/2);
+    return k%2 == 1 ? appended : -appended;
+  }`)
+    .replace('c.b[k] = fixedGenome ? 0.0 : gradient[k]/denom.y;', 'c.b[k] = fixedGenome || k >= 28 ? 0.0 : gradient[min(k,27)]/denom.y;');
+}
+
+export const c36Wave = c36LocalShape(physics).split('uniform vec3 referenceDensity;')[0];

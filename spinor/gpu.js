@@ -2,7 +2,8 @@ import { modelShape } from './model.js';
 import { display, geneVariation, physicalDiagnostic, reduce, solverShaders, spectralDiagnostic, vertex } from './shaders.js';
 import { h24Shader } from './h24-shaders.js';
 import { h30Shader } from './h30-shaders.js';
-import { c28Shader, c28TransferDiagnostic, c28ResidualDiagnostic, c28DensityDiagnostic, c28ActivityDiagnostic } from './c28-shaders.js';
+import { c28Shader, c36LocalShape, c28TransferDiagnostic, c28ResidualDiagnostic, c28DensityDiagnostic, c28ActivityDiagnostic } from './c28-shaders.js';
+import { transportCache, transportUpdate, transportResidual, transportDiagnostic, transportDisplay, transportInspector } from './c36-shaders.js';
 
 export class SpinorGPU {
   constructor(canvas, params, state) {
@@ -14,6 +15,8 @@ export class SpinorGPU {
     this.params = params;
     this.shape = modelShape(params);
     const layers = this.shape.layers;
+    this.isC36 = params.architecture === 'c36';
+    this.hasConversionDiagnostics = params.architecture === 'c28' || this.isC36;
     this.layers = layers;
     this.grid = params.grid;
     this.resources = [];
@@ -21,7 +24,7 @@ export class SpinorGPU {
     this.targets = [];
     const batchSize = Math.min(layers, gl.getParameter(gl.MAX_DRAW_BUFFERS), gl.getParameter(gl.MAX_COLOR_ATTACHMENTS));
     if (this.grid > gl.getParameter(gl.MAX_TEXTURE_SIZE) || gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) < layers
-        || gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) < 2) {
+        || gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) < (this.isC36 ? 3 : 2)) {
       throw new Error('The WebGL2 device does not support this simulation texture layout.');
     }
     try {
@@ -30,13 +33,14 @@ export class SpinorGPU {
       }
       for (const count of new Set(this.targets.map(batch => batch.count))) {
         for (const [name, source] of Object.entries(solverShaders(count))) this.compile(name + count, source);
+        if (this.isC36) this.compile('transportUpdate'+count,transportUpdate(count));
       }
       this.compile('display', display);
       this.compile('geneVariation', geneVariation);
       this.compile('physical', physicalDiagnostic);
       this.compile('spectral', spectralDiagnostic);
       this.compile('reduce', reduce);
-      if (params.architecture === 'c28') {
+      if (this.hasConversionDiagnostics) {
         this.compile('c28Transfer', c28TransferDiagnostic);
         this.compile('c28Residual', c28ResidualDiagnostic);
         this.compile('c28Density', c28DensityDiagnostic);
@@ -47,6 +51,11 @@ export class SpinorGPU {
     max(texelFetch(previous,at+ivec2(0,1),0).x,texelFetch(previous,at+ivec2(1,1),0).x));
   result = texelFetch(previous, at, 0) + texelFetch(previous, at+ivec2(1,0), 0)`)
           .replace('at+ivec2(1,1), 0);','at+ivec2(1,1), 0);\n  result.x = maximum;'));
+      }
+      if (this.isC36) {
+        for (const [name,fragment] of Object.entries({ transportCache,transportResidual,transportDiagnostic,transportDisplay,transportInspector })) {
+          this.compile(name,fragment);
+        }
       }
       this.twiddles = this.texture(gl.TEXTURE_2D);
       const weights = new Float32Array(this.grid * 2);
@@ -75,13 +84,11 @@ export class SpinorGPU {
         }) });
       }
       this.readTarget = this.keep('Framebuffer', gl.createFramebuffer());
-      if (params.architecture === 'c28') {
-        const tex = this.texture(gl.TEXTURE_2D);
-        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA32F,this.grid,this.grid);
-        const fbo = this.framebuffer(1,() => gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0));
-        this.previousDensity = { tex,fbo };
+      if (this.hasConversionDiagnostics) {
+        this.previousDensity = this.gridTexture();
         this.hasPreviousDensity = false;
       }
+      if (this.isC36) this.transportFields = this.gridTexture();
       gl.disable(gl.BLEND);
       this.upload(state);
     } catch (error) {
@@ -106,6 +113,13 @@ export class SpinorGPU {
     if (this.params.architecture === 'h24') fragment = h24Shader(fragment);
     if (this.params.architecture === 'h30') fragment = h30Shader(fragment);
     if (this.params.architecture === 'c28' && !name.startsWith('c28')) fragment = c28Shader(fragment);
+    if (this.isC36 && !name.startsWith('transport')) {
+      fragment = c36LocalShape(name.startsWith('c28') ? fragment : c28Shader(fragment));
+      if (name === 'spectral') fragment = fragment.replace('uniform float scale;','uniform float scale, momentumScale;')
+        .replace('  result = vec4(energy,',`  float massPower=dot(u.first,u.first)+dot(u.third,u.third)+spinorDensity(u);
+  vec2 momentum=momentumScale*k*massPower;
+  result = vec4(energy,`).replace('? energy : 0.0, 0, 0);','? energy : 0.0, momentum);');
+    }
     const build = (type, source) => {
       const shader = this.keep('Shader', gl.createShader(type));
       gl.shaderSource(shader, source);
@@ -154,6 +168,13 @@ export class SpinorGPU {
     return { tex, fbos };
   }
 
+  gridTexture() {
+    const gl=this.gl, tex=this.texture(gl.TEXTURE_2D);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA32F,this.grid,this.grid);
+    const fbo=this.framebuffer(1,()=>gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0));
+    return { tex,fbo };
+  }
+
   upload(state) {
     const gl = this.gl;
     const { stride, layers } = this.shape;
@@ -171,6 +192,7 @@ export class SpinorGPU {
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, this.grid, this.grid, layers, gl.RGBA, gl.FLOAT, packed);
     this.hasSpectrum = false;
     this.hasPreviousDensity = false;
+    this.lastTransportResidual = 0;
   }
 
   use(name) {
@@ -205,7 +227,7 @@ export class SpinorGPU {
     this.set('biasGain', '1f', p.biasGain);
     this.set('eta', '1f', p.eta);
     this.set('constantConversion', '1i', Number(p.conversion === 'constant'));
-    if (p.architecture === 'c28') {
+    if (this.hasConversionDiagnostics) {
       for (const name of ['eta0','etaG','mu','zetaA','zetaB','epsilon2','epsilon3']) this.set(name,'1f',p[name]);
       this.set('midpointIterations','1i',p.midpointIterations);
     }
@@ -336,17 +358,97 @@ export class SpinorGPU {
 
   step(count = 1) {
     const h = this.params.dt;
-    this.kinetic(h / 2, true);
-    for (let i = 0; i < count; i++) {
-      this.local(h);
-      const last = i === count - 1;
-      this.kinetic(last ? h / 2 : h, false, last);
+    const active = this.isC36 && this.params.transportStrength !== 0;
+    if (active) {
+      this.allocateTransport();
+      this.packed('reverse',this.current,this.transportBackup,()=>this.set('bits','1i',0));
     }
+    this.lastTransportResidual = 0;
+    try {
+      this.kinetic(h / 2, true);
+      for (let i = 0; i < count; i++) {
+        if (active) this.transport(h/2);
+        this.local(h);
+        if (active) this.transport(h/2);
+        const last = i === count - 1;
+        this.kinetic(last ? h / 2 : h, false, last);
+      }
+    } catch (error) {
+      if (active) {
+        [this.current,this.transportBackup]=[this.transportBackup,this.current];
+        this.hasSpectrum=false;
+      }
+      throw error;
+    }
+  }
+
+  allocateTransport() {
+    if (this.transportStages) return;
+    this.transportBackup=this.bank();
+    this.transportStages=[this.bank(),this.bank()];
+  }
+
+  transportUniforms() {
+    const p=this.params;
+    this.physicsUniforms();
+    this.set('grid','1i',this.grid);
+    this.set('inverse2h','1f',this.grid/(2*p.length));
+    this.set('dispersion','3fv',[p.d1,p.d2,p.d3]);
+    for (const name of ['transportStrength','transportLength','transport3Ratio']) this.set(name,'1f',p[name]);
+    this.set('transportChiral','1i',Number(p.transportChiral));
+  }
+
+  buildTransportCache(bank) {
+    this.use('transportCache');
+    this.bind('source',0,bank.tex);
+    this.transportUniforms();
+    this.draw(this.transportFields.fbo,this.grid);
+  }
+
+  bindTransportCache() {
+    this.bind('transportCache',1,this.transportFields.tex,this.gl.TEXTURE_2D);
+    this.transportUniforms();
+  }
+
+  transport(duration) {
+    if (this.params.transportStrength === 0) return;
+    this.allocateTransport();
+    const original=this.current;
+    let mid=original;
+    const setup=time=>{
+      this.bindTransportCache();
+      this.bind('original',2,original.tex);
+      this.set('duration','1f',time);
+    };
+    for (let iteration=0;iteration<this.params.transportMidpointIterations;iteration++) {
+      const next=this.transportStages[iteration%2];
+      this.buildTransportCache(mid);
+      this.packed('transportUpdate',mid,next,()=>setup(duration/2));
+      mid=next;
+    }
+    this.buildTransportCache(mid);
+    const [residual]=this.reduceDiagnostic('transportResidual',mid,()=>setup(duration/2),'reduceResidual');
+    this.lastTransportResidual=Math.max(this.lastTransportResidual,residual);
+    if (!(residual<=1e-5)) throw new Error(`C36 transport midpoint residual ${residual.toExponential(3)} exceeds 1e-5. Reduce Δt or increase transport midpoint iterations.`);
+    this.packed('transportUpdate',mid,this.spare,()=>setup(duration));
+    [this.current,this.spare]=[this.spare,this.current];
+    this.hasSpectrum=false;
   }
 
   render({ mode, exposure, tone, meanDensity, phaseComponent = 1, geneIndex = 0, colorSensitivity = 6 }) {
     const gl = this.gl;
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+    if (this.isC36 && mode >= 30) {
+      this.buildTransportCache(this.current);
+      this.use('transportDisplay');
+      this.bind('source',0,this.current.tex);
+      this.bindTransportCache();
+      this.set('viewport','2fv',[width,height]);
+      this.set('mode','1i',mode);
+      this.set('exposure','1f',exposure);
+      this.draw(null,width,height);
+      return;
+    }
     const surface = this.reduction[0];
     if ((mode >= 10 && mode <= 12) || mode === 23) this.drawGeneVariation(surface, [0, 0]);
     this.use('display');
@@ -413,13 +515,14 @@ export class SpinorGPU {
       this.current = physical;
       this.hasSpectrum = true;
     }
-    const [kinetic, tail, soc] = this.reduceDiagnostic('spectral', this.spectrum, () => {
+    const [kinetic, tail, spectralZ, spectralW] = this.reduceDiagnostic('spectral', this.spectrum, () => {
       this.dispersionUniforms(0.5 * area / this.grid ** 2);
       this.set('socEnergyScale', '1f', (this.params.nu ?? 0)*2*Math.PI/this.params.length * area/this.grid**2);
+      this.set('momentumScale','1f',2*Math.PI/this.params.length*area/this.grid**2);
     });
     const potential = area * local;
     let extra = {};
-    if (this.params.architecture === 'c28') {
+    if (this.hasConversionDiagnostics) {
       const [sA,sB,sc,alignment] = this.reduceDiagnostic('c28Transfer',this.current,() => this.physicsUniforms());
       const [residual,hiddenMass] = this.reduceDiagnostic('c28Residual',this.current,() => {
         this.physicsUniforms();
@@ -439,8 +542,30 @@ export class SpinorGPU {
       extra.currentMagnitude = area*activity[3];
       this.saveC28Density();
     }
+    let transport=0;
+    if (this.isC36) {
+      this.buildTransportCache(this.current);
+      const [correction,jx,jy]=this.reduceDiagnostic('transportDiagnostic',this.current,()=>this.bindTransportCache());
+      transport=area*correction;
+      extra={...extra,transport,transportResidual:this.lastTransportResidual,canonicalMomentum:[spectralZ,spectralW],
+        meanMechanicalCurrent:[jx/this.grid**2,jy/this.grid**2]};
+    }
+    const soc=this.isC36 ? 0 : spectralZ;
     return { ...extra, masses: [area * m1, area * m2, area * m3], potential, kinetic,
-      soc, energy: potential + kinetic + soc, tail: kinetic ? tail / kinetic : 0 };
+      soc, energy: potential + kinetic + soc + transport, tail: kinetic ? tail / kinetic : 0 };
+  }
+
+  readTransport(x,y,mode) {
+    this.buildTransportCache(this.current);
+    this.use('transportInspector');
+    this.bind('source',0,this.current.tex);
+    this.bindTransportCache();
+    this.set('origin','2iv',[x,y]);
+    this.set('mode','1i',mode);
+    this.draw(this.reduction.at(-1).fbo,1);
+    const gl=this.gl, values=new Float32Array(4);
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,values);
+    return values;
   }
 
   saveC28Density() {

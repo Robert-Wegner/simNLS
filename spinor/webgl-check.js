@@ -1,6 +1,7 @@
 import { SpinorGPU } from './gpu.js';
 import { initialState } from './initial.js';
-import { controlGenome, defaults, encode, nonlinearStep, stride, h24Defaults, h30Defaults, c28Defaults } from './model.js';
+import { controlGenome, defaults, encode, nonlinearStep, stride, h24Defaults, h30Defaults, c28Defaults, c36Defaults } from './model.js';
+import { transportMidpoint, transportTerms } from './transport.js';
 import { fft2, kinetic, referenceDiagnostics, referenceStep } from './reference.js';
 
 const output = document.getElementById('result');
@@ -254,6 +255,42 @@ try {
   } finally {
     c28gpu.dispose();
   }
+  const c36={...c36Defaults,grid:8,length:6,noiseScale:1,noiseAmplitude:1};
+  const start36=Float32Array.from(initialState(c36));
+  const gpu36=new SpinorGPU(document.createElement('canvas'),c36,start36);
+  try {
+    compare('C36 packed state',gpu36.read(),start36,0);
+    const packed=new Float32Array(4),gl=gpu36.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,gpu36.readTarget);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gpu36.current.tex,0,19);
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,packed);
+    compare('C36 last layer padding',packed,[...start36.subarray(76,78),0,0],0);
+    const expected=Float64Array.from(start36);
+    const force=transportTerms(expected,c36).cache[0];
+    compare('C36 raw vector magnitude',[gpu36.readTransport(0,0,30)[0]],[Math.hypot(...force.A)],1e-6);
+    transportMidpoint(expected,c36,0.025);
+    gpu36.transport(0.025);
+    compare('C36 transport midpoint',gpu36.read(),expected,1e-6);
+    gpu36.upload(start36);
+    expected.set(start36);
+    for(let i=0;i<2;i++) referenceStep(expected,c36);
+    gpu36.step(2);
+    compare('C36 complete split step',gpu36.read(),expected,4e-6);
+    const actual=gpu36.diagnostics(), ref=referenceDiagnostics(expected,c36);
+    compare('C36 energy, transport energy and masses',[actual.energy,actual.transport,...actual.masses],
+      [ref.energy,ref.transport,...ref.masses],2e-5);
+    if (!(actual.transportResidual<=1e-5)) throw new Error('C36 accepted a large residual.');
+    results.push('C36 transport residual '+actual.transportResidual.toExponential(3));
+    const before=gpu36.read();
+    gpu36.params={...c36,dt:0.8,transportStrength:50,transportMidpointIterations:1};
+    let failed=false;
+    try { gpu36.step(2); } catch(error) { failed=/transport midpoint residual/.test(error.message); }
+    if(!failed) throw new Error('C36 failed to reject the unresolved step.');
+    compare('C36 restores entire failed batch',gpu36.read(),before,0);
+    gpu36.params=c36;
+    for(let mode=30;mode<=40;mode++) gpu36.render({mode,exposure:2,tone:2,meanDensity:[1,1,1]});
+    if(gl.getError()!==gl.NO_ERROR) throw new Error('C36 reported a graphics error.');
+  } finally { gpu36.dispose(); }
   output.dataset.status = 'pass';
   output.textContent = ['PASS', ...results].join('\n');
 } catch (error) {

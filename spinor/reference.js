@@ -1,4 +1,5 @@
 import { coefficients, modelShape, nonlinearStep, stride } from './model.js';
+import { transportMidpoint, transportTerms } from './transport.js';
 
 export function signedMode(index, grid) {
   return index < grid / 2 ? index : index - grid;
@@ -94,15 +95,29 @@ export function kinetic(state, p, duration) {
 }
 
 export function referenceStep(state, p) {
+  if (p.architecture === 'c36' && p.transportStrength !== 0) {
+    const updated=state.slice();
+    kinetic(updated,p,p.dt/2);
+    transportMidpoint(updated,p,p.dt/2);
+    localReference(updated,p);
+    transportMidpoint(updated,p,p.dt/2);
+    kinetic(updated,p,p.dt/2);
+    state.set(updated);
+    return state;
+  }
   kinetic(state, p, p.dt / 2);
+  localReference(state,p);
+  kinetic(state, p, p.dt / 2);
+  return state;
+}
+
+function localReference(state,p) {
   const width = modelShape(p).stride;
   const half = new Float64Array(width);
   for (let i = 0; i < state.length; i += width) {
     const cell = state.subarray(i, i + width);
     nonlinearStep(cell, p, p.dt, cell, half);
   }
-  kinetic(state, p, p.dt / 2);
-  return state;
 }
 
 export function referenceDiagnostics(state, p) {
@@ -110,7 +125,7 @@ export function referenceDiagnostics(state, p) {
   const area = (length / grid) ** 2;
   const shape = modelShape(p), width = shape.stride;
   const masses = [0, 0, 0];
-  const c28 = p.architecture === 'c28', sources = [0,0,0];
+  const c28 = p.architecture === 'c28' || p.architecture === 'c36', sources = [0,0,0];
   let alignment = 0;
   let potential = 0;
   for (let i = 0; i < state.length; i += width) {
@@ -144,6 +159,7 @@ export function referenceDiagnostics(state, p) {
       if (Math.max(Math.abs(mx), Math.abs(my)) >= 3 * grid / 8) tail += energy;
     }
   }
-  return { masses, potential, kinetic: kineticEnergy, soc, energy: potential + kineticEnergy + soc, tail: kineticEnergy ? tail / kineticEnergy : 0,
+  const transport = p.architecture === 'c36' && p.transportStrength !== 0 ? transportTerms(state,p).energy : 0;
+  return { masses, potential, kinetic: kineticEnergy, soc, transport, energy: potential + kineticEnergy + soc + transport, tail: kineticEnergy ? tail / kineticEnergy : 0,
     ...(c28 ? { sources, alignment: masses[1] > 0 ? alignment/masses[1] : 0 } : {}) };
 }
