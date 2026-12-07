@@ -36,7 +36,7 @@
               </optgroup>
               <option value="17" disabled>Selected raw gene</option>
               <option value="18">Custom genetic color key</option>
-              <optgroup label="C28 conversion and coherence" id="c28Views" hidden>
+              <optgroup label="Conservative conversion and coherence" id="c28Views" hidden>
                 <option value="24">Pair transfer A · fluid 1 ↔ spinor</option>
                 <option value="25">Pair transfer B · fluid 3 ↔ spinor</option>
                 <option value="26">Scalar transfer · fluid 3 ↔ fluid 1</option>
@@ -51,6 +51,7 @@
                 <option value="22">Motility angle and magnitude</option>
                 <option value="23">Motility variation</option>
               </optgroup>
+              <!-- C36 and C44P view groups are added by app.js. -->
             </select>
           </label>
           <div id="colorKeyControls" hidden>
@@ -134,6 +135,7 @@
               <option value="h30">H30 · conversion and spin–orbit coupling</option>
               <option value="c28">C28 · conservative conversion and coherence</option>
               <option value="c36">C36 · genome-controlled transport</option>
+              <option value="c44p">C44P · spinorial substrate transport</option>
             </select>
           </label>
           <label class="wide">Model
@@ -159,6 +161,8 @@
           <div id="c36Controls" class="settings-grid" hidden>
             <label class="check wide"><input type="checkbox" id="transportChiral" checked> Perpendicular transport</label>
           </div>
+          <!-- C44P parameter fields are populated by app.js. -->
+          <div id="c44pControls" class="settings-grid" hidden></div>
           <div id="h30Controls" class="settings-grid" hidden>
             <label class="wide">Conversion mode
               <select id="conversion"><option value="neural">Neural</option><option value="constant">Constant</option></select>

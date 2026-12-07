@@ -4,6 +4,9 @@ import { h24Shader } from './h24-shaders.js';
 import { h30Shader } from './h30-shaders.js';
 import { c28Shader, c36LocalShape, c28TransferDiagnostic, c28ResidualDiagnostic, c28DensityDiagnostic, c28ActivityDiagnostic } from './c28-shaders.js';
 import { transportCache, transportUpdate, transportResidual, transportDiagnostic, transportDisplay, transportInspector } from './c36-shaders.js';
+import { c44pSolverShaders, c44pDisplay, c44pGeneVariation, c44pPhysicalDiagnostic,
+  c44pSpectralDiagnostic, c44pTransferDiagnostic, c44pResidualDiagnostic,
+  c44pDensityDiagnostic, c44pActivityDiagnostic } from './c44p-shaders.js';
 
 export class SpinorGPU {
   constructor(canvas, params, state) {
@@ -16,7 +19,8 @@ export class SpinorGPU {
     this.shape = modelShape(params);
     const layers = this.shape.layers;
     this.isC36 = params.architecture === 'c36';
-    this.hasConversionDiagnostics = params.architecture === 'c28' || this.isC36;
+    this.isC44P = params.architecture === 'c44p';
+    this.hasConversionDiagnostics = params.architecture === 'c28' || this.isC36 || this.isC44P;
     this.layers = layers;
     this.grid = params.grid;
     this.resources = [];
@@ -32,19 +36,21 @@ export class SpinorGPU {
         this.targets.push({ base, count: Math.min(batchSize, layers - base) });
       }
       for (const count of new Set(this.targets.map(batch => batch.count))) {
-        for (const [name, source] of Object.entries(solverShaders(count))) this.compile(name + count, source);
+        const shaders = solverShaders(count);
+        if (this.isC44P) Object.assign(shaders, c44pSolverShaders(count));
+        for (const [name, source] of Object.entries(shaders)) this.compile(name + count, source);
         if (this.isC36) this.compile('transportUpdate'+count,transportUpdate(count));
       }
-      this.compile('display', display);
-      this.compile('geneVariation', geneVariation);
-      this.compile('physical', physicalDiagnostic);
-      this.compile('spectral', spectralDiagnostic);
+      this.compile('display', this.isC44P ? c44pDisplay : display);
+      this.compile('geneVariation', this.isC44P ? c44pGeneVariation : geneVariation);
+      this.compile('physical', this.isC44P ? c44pPhysicalDiagnostic : physicalDiagnostic);
+      this.compile('spectral', this.isC44P ? c44pSpectralDiagnostic : spectralDiagnostic);
       this.compile('reduce', reduce);
       if (this.hasConversionDiagnostics) {
-        this.compile('c28Transfer', c28TransferDiagnostic);
-        this.compile('c28Residual', c28ResidualDiagnostic);
-        this.compile('c28Density', c28DensityDiagnostic);
-        this.compile('c28Activity', c28ActivityDiagnostic);
+        this.compile('c28Transfer', this.isC44P ? c44pTransferDiagnostic : c28TransferDiagnostic);
+        this.compile('c28Residual', this.isC44P ? c44pResidualDiagnostic : c28ResidualDiagnostic);
+        this.compile('c28Density', this.isC44P ? c44pDensityDiagnostic : c28DensityDiagnostic);
+        this.compile('c28Activity', this.isC44P ? c44pActivityDiagnostic : c28ActivityDiagnostic);
         this.compile('reduceResidual', reduce.replace(
           '  result = texelFetch(previous, at, 0) + texelFetch(previous, at+ivec2(1,0), 0)',
           `  float maximum = max(max(texelFetch(previous,at,0).x,texelFetch(previous,at+ivec2(1,0),0).x),
@@ -68,7 +74,7 @@ export class SpinorGPU {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.grid, 1, gl.RG, gl.FLOAT, weights);
       this.kineticPhases = Array.from({ length: 2 }, () => {
         const tex = this.texture(gl.TEXTURE_2D_ARRAY);
-        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, this.grid, this.grid, 2);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, this.grid, this.grid, this.isC44P ? 3 : 2);
         return { tex, key: null };
       });
       this.current = this.bank();
@@ -231,8 +237,22 @@ export class SpinorGPU {
       for (const name of ['eta0','etaG','mu','zetaA','zetaB','epsilon2','epsilon3']) this.set(name,'1f',p[name]);
       this.set('midpointIterations','1i',p.midpointIterations);
     }
+    if (this.isC44P) {
+      for (const name of ['spinGap1','spinGap3','spinGapGain1','spinGapGain3','spinRotationGain1','spinRotationGain3']) this.set(name,'1f',p[name]);
+    }
     this.set('fixedGenome', '1i', Number(Boolean(p.fixed)));
     if (p.fixed) this.set('fixedGenes[0]', '1fv', p.fixed);
+  }
+
+  // C44P physical current includes the spinorial contribution as well as dispersion.
+  currentUniforms() {
+    const {d1,d2,d3,length,spinSpeed1,spinSpeed3} = this.params;
+    this.set('grid','1i',this.grid);
+    this.set('currentScale','3fv',[d1,d2,d3].map(d=>d*this.grid/(2*length)));
+    if (this.isC44P) {
+      this.set('spinSpeed1','1f',spinSpeed1);
+      this.set('spinSpeed3','1f',spinSpeed3);
+    }
   }
 
   dispersionUniforms(scale) {
@@ -296,8 +316,7 @@ export class SpinorGPU {
     [this.current, this.spare] = [this.spare, this.current];
     this.hasSpectrum = false;
     if (retain) {
-      // Start the inverse in a different bank and preserve the transformed state
-      // for the next kinetic step and spectral diagnostics.
+      // Preserve the transformed state for the next kinetic step and diagnostics.
       this.packed('reverse', this.current, this.spare, () => this.set('bits', '1i', Math.log2(this.grid)));
       [this.spectrum, this.current, this.spare] = [this.current, this.spare, this.spectrum];
       this.butterflies(true);
@@ -309,8 +328,8 @@ export class SpinorGPU {
 
   phaseTexture(duration) {
     const gl = this.gl;
-    const { d1, d2, d3, length, nu = 0 } = this.params;
-    const key = [duration, d1, d2, d3, length, nu].join(',');
+    const { d1, d2, d3, length, nu = 0, spinSpeed1 = 0, spinSpeed3 = 0 } = this.params;
+    const key = [duration, d1, d2, d3, length, nu, ...(this.isC44P ? [spinSpeed1,spinSpeed3] : [])].join(',');
     const hit = this.kineticPhases.findIndex(slot => slot.key === key);
     if (hit >= 0) {
       const [slot] = this.kineticPhases.splice(hit, 1);
@@ -319,7 +338,8 @@ export class SpinorGPU {
     }
     const slot = this.kineticPhases.shift();
     const n = this.grid, planeSize = 4 * n * n;
-    const values = new Float32Array(2 * planeSize);
+    const phaseLayers = this.isC44P ? 3 : 2;
+    const values = new Float32Array(phaseLayers * planeSize);
     const scale = -duration / 2 * (2 * Math.PI / length) ** 2;
     for (let y = 0; y < n; y++) {
       const ky = y < n / 2 ? y : y - n;
@@ -333,7 +353,15 @@ export class SpinorGPU {
         values[i + 3] = Math.sin(d2 * angle);
         values[planeSize + i] = Math.cos(d3 * angle);
         values[planeSize + i + 1] = Math.sin(d3 * angle);
-        if (nu !== 0) {
+        if (this.isC44P) {
+          // Third plane: (cos(c1|k|t), sin(c1|k|t), cos(c3|k|t), sin(c3|k|t)).
+          // The shader supplies -i in the analytic polarization propagator.
+          const a = duration * 2 * Math.PI / length * Math.hypot(kx,ky);
+          values[2*planeSize+i] = Math.cos(spinSpeed1*a);
+          values[2*planeSize+i+1] = Math.sin(spinSpeed1*a);
+          values[2*planeSize+i+2] = Math.cos(spinSpeed3*a);
+          values[2*planeSize+i+3] = Math.sin(spinSpeed3*a);
+        } else if (nu !== 0) {
           const socAngle = duration*nu*2*Math.PI/length * Math.hypot(kx,ky);
           values[planeSize+i+2] = -2*Math.sin(socAngle/2)**2;
           values[planeSize+i+3] = Math.sin(socAngle);
@@ -342,7 +370,7 @@ export class SpinorGPU {
     }
     gl.activeTexture(gl.TEXTURE0 + 1);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, slot.tex);
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, n, n, 2, gl.RGBA, gl.FLOAT, values);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, n, n, phaseLayers, gl.RGBA, gl.FLOAT, values);
     slot.key = key;
     this.kineticPhases.push(slot);
     return slot.tex;
@@ -358,6 +386,7 @@ export class SpinorGPU {
 
   step(count = 1) {
     const h = this.params.dt;
+    // Only C36 requires a spatial nonlinear transport substep.
     const active = this.isC36 && this.params.transportStrength !== 0;
     if (active) {
       this.allocateTransport();
@@ -456,6 +485,7 @@ export class SpinorGPU {
     this.bind('variation', 1, surface.tex, gl.TEXTURE_2D);
     this.physicsUniforms();
     this.set('grid', '1i', this.grid);
+    if (this.isC44P) this.currentUniforms();
     this.set('viewport', '2fv', [width, height]);
     this.set('mode', '1i', mode);
     this.set('tone', '1i', tone);
@@ -505,7 +535,7 @@ export class SpinorGPU {
   diagnostics() {
     const area = (this.params.length / this.grid) ** 2;
     const [m1, m2, m3, local] = this.reduceDiagnostic('physical', this.current, () => this.physicsUniforms());
-    // Keep the evolution buffers untouched by the diagnostic FFT and its rounding.
+    // Keep evolution buffers untouched by the diagnostic FFT and its rounding.
     if (!this.hasSpectrum) {
       const physical = this.current;
       this.packed('reverse', physical, this.spectrum, () => this.set('bits', '1i', Math.log2(this.grid)));
@@ -517,8 +547,14 @@ export class SpinorGPU {
     }
     const [kinetic, tail, spectralZ, spectralW] = this.reduceDiagnostic('spectral', this.spectrum, () => {
       this.dispersionUniforms(0.5 * area / this.grid ** 2);
-      this.set('socEnergyScale', '1f', (this.params.nu ?? 0)*2*Math.PI/this.params.length * area/this.grid**2);
-      this.set('momentumScale','1f',2*Math.PI/this.params.length*area/this.grid**2);
+      const kScale = 2*Math.PI/this.params.length*area/this.grid**2;
+      // C44P's spectral shader multiplies by each spin speed itself.
+      this.set('socEnergyScale', '1f', (this.isC44P ? 1 : (this.params.nu ?? 0))*kScale);
+      this.set('momentumScale','1f',kScale);
+      if (this.isC44P) {
+        this.set('spinSpeed1','1f',this.params.spinSpeed1);
+        this.set('spinSpeed3','1f',this.params.spinSpeed3);
+      }
     });
     const potential = area * local;
     let extra = {};
@@ -531,11 +567,9 @@ export class SpinorGPU {
       extra = { sources:[area*sA,area*sB,area*sc], alignment:m2 > 0 ? alignment/m2 : 0,
         hiddenSpinorMass:area*hiddenMass, residual };
       if (!this.hasPreviousDensity) this.saveC28Density();
-      const {d1,d2,d3,length} = this.params;
       const activity = this.reduceDiagnostic('c28Activity',this.current,() => {
         this.bind('previousDensity',1,this.previousDensity.tex,this.gl.TEXTURE_2D);
-        this.set('grid','1i',this.grid);
-        this.set('currentScale','3fv',[d1,d2,d3].map(d=>d*this.grid/(2*length)));
+        this.currentUniforms();
       });
       const totalDensity = m1+m2+m3;
       extra.densityChange = Array.from(activity.subarray(0,3),v=>totalDensity > 0 ? v/(2*totalDensity) : 0);

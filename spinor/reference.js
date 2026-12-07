@@ -1,4 +1,5 @@
 import { coefficients, modelShape, nonlinearStep, stride } from './model.js';
+import { c44pKineticMode, c44pPolarization } from './c44p-model.js';
 import { transportMidpoint, transportTerms } from './transport.js';
 
 export function signedMode(index, grid) {
@@ -60,9 +61,16 @@ export function kinetic(state, p, duration) {
   const shape = modelShape(p), width = shape.stride;
   fft2(state, grid, false, width);
   const scale = -0.5 * duration * (2 * Math.PI / length) ** 2;
+  const waveNumber = 2 * Math.PI / length;
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
       const i = width * (y * grid + x);
+      if (p.architecture === 'c44p') {
+        const cell = state.subarray(i, i + width);
+        c44pKineticMode(cell, p, waveNumber * signedMode(x, grid),
+          waveNumber * signedMode(y, grid), duration, cell);
+        continue;
+      }
       if (p.architecture === 'h30' && p.nu !== 0) {
         const k = 2*Math.PI*p.nu*duration/length;
         const bx = k*signedMode(x, grid), by = k*signedMode(y, grid);
@@ -125,7 +133,8 @@ export function referenceDiagnostics(state, p) {
   const area = (length / grid) ** 2;
   const shape = modelShape(p), width = shape.stride;
   const masses = [0, 0, 0];
-  const c28 = p.architecture === 'c28' || p.architecture === 'c36', sources = [0,0,0];
+  const c44p = p.architecture === 'c44p';
+  const c28 = p.architecture === 'c28' || p.architecture === 'c36' || c44p, sources = [0,0,0];
   let alignment = 0;
   let potential = 0;
   for (let i = 0; i < state.length; i += width) {
@@ -141,19 +150,30 @@ export function referenceDiagnostics(state, p) {
   const d = [p.d1, p.d2, p.d3];
   let kineticEnergy = 0, tail = 0, soc = 0;
   const scale = 0.5 * area / (grid * grid) * (2 * Math.PI / length) ** 2;
+  const socScale = (2 * Math.PI / length) * area / (grid * grid);
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
       const mx = signedMode(x, grid), my = signedMode(y, grid);
       const i = width * (y * grid + x);
       let weight = 0;
       for (let j = 0; j < shape.components; j++) {
-        const family = j === 0 ? 0 : j === shape.components - 1 ? 2 : 1;
+        const family = c44p ? (j < 3 ? 0 : j < 48 ? 1 : 2)
+          : j === 0 ? 0 : j === shape.components - 1 ? 2 : 1;
         weight += d[family] * (spectral[i + 2 * j] ** 2 + spectral[i + 2 * j + 1] ** 2);
       }
       const energy = scale * (mx * mx + my * my) * weight;
       if (p.architecture === 'h30') {
         const overlap = j => spectral[i+2]*spectral[i+j] + spectral[i+3]*spectral[i+j+1];
         soc += 4*Math.PI*p.nu/length * area/(grid*grid) * (mx*overlap(60)+my*overlap(62));
+      }
+      if (c44p) {
+        // Sx and Sy couple the scalar substrate amplitude to its vector amplitudes.
+        // Match the GPU's separate quadratic and spin-orbit energy diagnostics.
+        const cell = spectral.subarray(i, i + width);
+        const s1 = c44pPolarization(cell, 0).s;
+        const s3 = c44pPolarization(cell, 96).s;
+        soc += socScale * (p.spinSpeed1 * (mx*s1[0] + my*s1[1])
+          + p.spinSpeed3 * (mx*s3[0] + my*s3[1]));
       }
       kineticEnergy += energy;
       if (Math.max(Math.abs(mx), Math.abs(my)) >= 3 * grid / 8) tail += energy;

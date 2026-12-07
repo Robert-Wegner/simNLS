@@ -44,6 +44,7 @@ export function periodicPerlin(random, scale = 1) {
 }
 
 export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, relativePhases, architecture, motilityFraction = 0.1, extraFraction = 0.08 }) {
+  if (architecture === 'c44p') return initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases }, true);
   if (architecture === 'c36') return initialC36({ grid, seed, noiseScale, noiseAmplitude, relativePhases },extraFraction);
   if (architecture === 'c28') return initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases });
   if (architecture === 'h30') return initialH30({ grid, seed, noiseScale, noiseAmplitude, relativePhases, motilityFraction });
@@ -108,14 +109,20 @@ function initialC36(p,fraction) {
   return state;
 }
 
-function initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases }) {
+// C28 and C44P share the same physical initialization. C44P adds 16 genes
+// and two initially zero vector components to each substrate.
+function initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases }, polarized = false) {
+  const genes = polarized ? 44 : 28;
+  const width = polarized ? 102 : 62;
+  const z0 = polarized ? 6 : 2;
+  const third = polarized ? 96 : 60;
   const random = randomFromSeed(seed), genetic = randomFromSeed((seed ^ 0x85ebca6b) >>> 0);
   const physical = Array.from({ length:6 }, () => periodicPerlin(random,noiseScale));
   const phaseOrigin = Array.from({ length:3 }, () => 2*Math.PI*random());
-  const internal = Array.from({ length:relativePhases ? 56 : 28 }, () => periodicFourierNoise(genetic,noiseScale));
-  const texture = new Float64Array(internal.length), state = new Float64Array(62*grid*grid);
+  const internal = Array.from({ length:relativePhases ? 2*genes : genes }, () => periodicFourierNoise(genetic,noiseScale));
+  const texture = new Float64Array(internal.length), state = new Float64Array(width*grid*grid);
   for (let y=0;y<grid;y++) for (let x=0;x<grid;x++) {
-    const xx=x/grid, yy=y/grid, cell=62*(y*grid+x);
+    const xx=x/grid, yy=y/grid, cell=width*(y*grid+x);
     const rho=[0.45,0.10,0.40].map((v,i) => v*(1+[0.15,0.12,0.25][i]*noiseAmplitude*physical[i](xx,yy)));
     const phase=phaseOrigin.map((v,i) => v+[0.5,0.35,0.7][i]*noiseAmplitude*physical[3+i](xx,yy));
     const write = (j,re,im,i) => {
@@ -123,15 +130,30 @@ function initialC28({ grid, seed, noiseScale, noiseAmplitude, relativePhases }) 
       state[cell+j+1]=re*Math.sin(phase[i])+im*Math.cos(phase[i]);
     };
     write(0,Math.sqrt(Math.max(0,rho[0])),0,0);
-    write(60,Math.sqrt(Math.max(0,rho[2])),0,2);
+    write(third,Math.sqrt(Math.max(0,rho[2])),0,2);
     const reference=Math.sqrt(Math.max(0,rho[1]))/Math.hypot(1,noiseAmplitude);
-    write(2,reference,0,1);
+    write(z0,reference,0,1);
     if (noiseAmplitude === 0) continue;
-    internal.forEach((noise,i) => { texture[i]=noise(2*Math.PI*xx,2*Math.PI*yy)*(i>=28 ? 0.15 : 1); });
+    internal.forEach((noise,i) => { texture[i]=noise(2*Math.PI*xx,2*Math.PI*yy)*(i>=genes ? 0.15 : 1); });
     const norm=Math.hypot(...texture);
     if (norm === 0) texture[0]=1;
     const scale=reference*noiseAmplitude/(norm || 1);
-    for (let k=0;k<28;k++) write(4+2*k,scale*texture[k],relativePhases ? scale*texture[k+28] : 0,1);
+    for (let k=0;k<genes;k++) write(z0+2+2*k,scale*texture[k],relativePhases ? scale*texture[k+genes] : 0,1);
+  }
+  return state;
+}
+
+// Optional exact C28 comparison: convert a packed C28 physical state to the
+// C44P layout. No rescaling, no extra noise, no initial vector polarization.
+// With spinSpeed1=spinSpeed3=0 this embeds the C28 invariant subspace.
+export function embedC28InC44P(old) {
+  if (old.length % 62 !== 0) throw new Error('Invalid C28 state length.');
+  const cells = old.length / 62, state = new Float64Array(cells * 102);
+  for (let cell=0;cell<cells;cell++) {
+    const from = 62*cell, to = 102*cell;
+    state.set(old.subarray(from,from+2),to);
+    state.set(old.subarray(from+2,from+60),to+6);
+    state.set(old.subarray(from+60,from+62),to+96);
   }
   return state;
 }
@@ -178,7 +200,7 @@ function initialH30({ grid, seed, noiseScale, noiseAmplitude, relativePhases, mo
   const heading = 2*Math.PI*motilityRandom();
   const state = new Float64Array(grid*grid*66);
   const texture = new Float64Array(neural.length);
-  for (let y = 0; y < grid; y++) for (let x = 0; x < grid; x++) {
+  for (let y=0;y<grid;y++) for (let x=0;x<grid;x++) {
     const xx = x/grid, yy = y/grid, offset = 66*(y*grid+x);
     const fx = 2*Math.PI*xx, fy = 2*Math.PI*yy;
     const rho = [0.45,0.55,0.45].map((value,i) => value*(1+0.08*noiseAmplitude*physical[i](xx,yy)));

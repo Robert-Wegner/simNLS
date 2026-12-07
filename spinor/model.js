@@ -1,3 +1,7 @@
+import { c44pShape, c44pOptions, c44pExtraNames, c44pDensities, c44pDecode,
+  c44pCoefficients, midpointC44P } from './c44p-model.js';
+export * from './c44p-model.js';
+
 export const defaults = Object.freeze({
   grid: 256, length: 64, dt: 0.01, seed: 42, noiseScale: 1, noiseAmplitude: 1, relativePhases: true,
   d1: 1, d2: 0.8, d3: 0.8, a1: 2, b1: 1.5, a2: 0.7, a3: 1, s3: 1,
@@ -27,11 +31,14 @@ export const c28Defaults = Object.freeze({ ...h24Defaults, architecture: 'c28', 
 export const c36Defaults = Object.freeze({ ...c28Defaults, architecture: 'c36', dt: 0.005,
   transportStrength: 0.8, transportLength: 2, transport3Ratio: -0.5, transportChiral: true, transportMidpointIterations: 8 });
 export const c36Names = [...c28Names,'W2[4,0]','W2[4,1]','W2[4,2]','W2[5,0]','W2[5,1]','W2[5,2]','b2[4]','b2[5]'];
+export const c44pDefaults = Object.freeze({ ...c28Defaults, ...c44pOptions });
+export const c44pNames = [...c28Names, ...c44pExtraNames];
 export const c28Frequencies = [0, ...Array.from({ length:14 }, (_, j) => {
   const frequency = 0.35 + 0.65*j/13;
   return [frequency,-frequency];
 }).flat()];
 export function modelShape(p) {
+  if (p.architecture === 'c44p') return c44pShape;
   const genes = ({ a6:6, h24:24, h30:30, c28:28, c36:36 })[p.architecture] ?? 6;
   return { genes, components: genes + 3, stride: 2 * (genes + 3), layers: (genes + 4) / 2 };
 }
@@ -39,12 +46,14 @@ export function modelShape(p) {
 const abs2 = (u, j) => u[j] ** 2 + u[j + 1] ** 2;
 
 export function densities(u) {
+  if (u.length === c44pShape.stride) return c44pDensities(u);
   let n = 0;
   for (let j = 2; j < u.length - 2; j += 2) n += abs2(u, j);
   return [abs2(u, 0), n, abs2(u, u.length - 2)];
 }
 
 export function decode(u, n = densities(u)[1]) {
+  if (u.length === c44pShape.stride) return c44pDecode(u, n);
   const count = u.length / 2 - 3;
   if (n === 0) return Array(count).fill(0);
   return Array.from({ length: count }, (_, k) => {
@@ -124,6 +133,7 @@ function denseInteraction(q, theta, p, h30, coherence, c28 = false, c36 = false,
 }
 
 export function coefficients(u, p) {
+  if (p.architecture === 'c44p') return c44pCoefficients(u, p);
   const rho = densities(u);
   const [a, n, z] = rho;
   const r = [p.r1, p.r2, p.r3];
@@ -221,6 +231,7 @@ export function frozenAdvance(u, { V1, V3, alpha, b, T = 0 }, h, out = new Float
 }
 
 export function nonlinearStep(u, p, h, out, half = new Float64Array(u.length)) {
+  if (p.architecture === 'c44p') return midpointC44P(u,p,h,out);
   if (p.architecture === 'c28' || p.architecture === 'c36') return midpointC28(u,p,h,out);
   frozenAdvance(u, coefficients(u, p), h / 2, half);
   return frozenAdvance(u, coefficients(half, p), h, out);
