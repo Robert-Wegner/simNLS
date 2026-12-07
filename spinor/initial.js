@@ -43,8 +43,8 @@ export function periodicPerlin(random, scale = 1) {
   };
 }
 
-export function initialState({ grid, seed, noiseScale = 1, relativePhases, architecture }) {
-  if (architecture === 'h24') return initialH24({ grid, seed, noiseScale, relativePhases });
+export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, relativePhases, architecture }) {
+  if (architecture === 'h24') return initialH24({ grid, seed, noiseScale, noiseAmplitude, relativePhases });
   const random = randomFromSeed(seed);
   const textures = Array.from({ length: 18 }, () => periodicPerlin(random, noiseScale));
   const state = new Float64Array(grid * grid * stride);
@@ -57,7 +57,7 @@ export function initialState({ grid, seed, noiseScale = 1, relativePhases, archi
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
       const xx = x / grid, yy = y / grid;
-      for (let k = 0; k < textures.length; k++) texture[k] = textures[k](xx, yy);
+      for (let k = 0; k < textures.length; k++) texture[k] = noiseAmplitude * textures[k](xx, yy);
       const theta = texture.slice(6, 12);
       const scale = 0.8 / Math.sqrt(1 + theta.reduce((s, v) => s + v * v, 0));
       const z = encode(theta.map(value => value * scale));
@@ -75,17 +75,23 @@ export function initialState({ grid, seed, noiseScale = 1, relativePhases, archi
   return state;
 }
 
-function initialH24({ grid, seed, noiseScale, relativePhases }) {
+function initialH24({ grid, seed, noiseScale, noiseAmplitude, relativePhases }) {
   const baselineRandom = randomFromSeed(seed);
   const physical = Array.from({ length: 6 }, () => periodicPerlin(baselineRandom, noiseScale));
   const geneticRandom = randomFromSeed((seed ^ 0x9e3779b9) >>> 0);
-  const real = Array.from({ length: 24 }, () => periodicPerlin(geneticRandom, noiseScale));
-  const imaginary = Array.from({ length: 24 }, () => periodicPerlin(geneticRandom, noiseScale));
+  const internal = Array.from({ length: 48 }, () => periodicPerlin(geneticRandom, noiseScale));
+  // Perlin noise is zero at lattice vertices. Stagger the internal textures so
+  // normalization doesn't turn shared zeros into point defects.
+  const shifted = internal.map(noise => {
+    const dx = geneticRandom(), dy = geneticRandom();
+    return (x, y) => noise(x + dx, y + dy);
+  });
+  const real = shifted.slice(0, 24), imaginary = shifted.slice(24);
   const state = new Float64Array(grid * grid * 54);
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
       const xx = x / grid, yy = y / grid, offset = 54 * (y * grid + x);
-      const texture = physical.map(fn => fn(xx, yy));
+      const texture = physical.map(fn => noiseAmplitude * fn(xx, yy));
       const amplitudes = [0.45, 0.55, 0.45].map((value, i) => Math.sqrt(value * (1 + 0.08 * texture[i])));
       const phases = texture.slice(3).map(value => 0.3 * value);
       const a = real.map(fn => fn(xx, yy));
@@ -99,9 +105,10 @@ function initialH24({ grid, seed, noiseScale, relativePhases }) {
       }
       write(0, amplitudes[0], 0, phases[0]);
       write(52, amplitudes[2], 0, phases[2]);
-      const spinAmplitude = amplitudes[1] / Math.SQRT2;
+      const spinAmplitude = amplitudes[1] / Math.hypot(1, noiseAmplitude);
       write(2, spinAmplitude, 0, phases[1]);
-      for (let k = 0; k < 24; k++) write(4+2*k, spinAmplitude*a[k]/normalization, spinAmplitude*b[k]/normalization, phases[1]);
+      const internalAmplitude = spinAmplitude * noiseAmplitude / normalization;
+      for (let k = 0; k < 24; k++) write(4+2*k, internalAmplitude*a[k], internalAmplitude*b[k], phases[1]);
     }
   }
   return state;

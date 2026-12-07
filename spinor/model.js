@@ -1,5 +1,5 @@
 export const defaults = Object.freeze({
-  grid: 256, length: 64, dt: 0.01, seed: 42, noiseScale: 1, relativePhases: true,
+  grid: 256, length: 64, dt: 0.01, seed: 42, noiseScale: 1, noiseAmplitude: 1, relativePhases: true,
   d1: 1, d2: 0.8, d3: 0.8, a1: 2, b1: 1.5, a2: 0.7, a3: 1, s3: 1,
   r1: 1, r2: 1, r3: 1, lambda: 2, gain: 2, center: 0.5, fixed: null,
 });

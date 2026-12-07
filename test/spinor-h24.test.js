@@ -19,6 +19,27 @@ test('H24 shape, reproducible initialization and decoder', () => {
   near(rho[2], densities(old.subarray(0,18))[2]);
 });
 
+test('H24 avoids point defects at shared Perlin lattice vertices', () => {
+  function adjacentDistance(grid) {
+    const state = initialState({ ...h24Defaults, grid });
+    const origin = state.subarray(0, 54);
+    const neighbor = state.subarray(54, 108);
+    return Math.hypot(...origin.map((value, i) => value - neighbor[i]));
+  }
+  assert.ok(adjacentDistance(128) < adjacentDistance(64) * 0.7);
+});
+
+test('noise amplitude reaches a uniform state in both architectures', () => {
+  for (const architecture of ['a6', 'h24']) {
+    const p = { ...h24Defaults, architecture, grid: 8, noiseAmplitude: 0 };
+    const { stride } = modelShape(p);
+    const state = initialState(p);
+    assert.ok(state.every((value, i) => value === state[i % stride]));
+    assert.ok(decode(state.subarray(0, stride)).every(value => value === 0));
+    assert.notDeepEqual(initialState({ ...p, noiseAmplitude: 0.5 }), state);
+  }
+});
+
 test('H24 derivatives agree with central finite differences', () => {
   const rng = randomFromSeed(9), p = h24Defaults;
   for (let trial = 0; trial < 8; trial++) {

@@ -21,6 +21,7 @@ const legends = [
 const basic = [
   ['length', 'Box length L', 0.001], ['dt', 'Time step Δt', 1e-12],
   ['seed', 'Perlin seed', 0, '1', 4294967295], ['noiseScale', 'Perlin frequency', 1, '1', 8],
+  ['noiseAmplitude', 'Noise amplitude (×)', 0, 'any', 10],
   ['lambda', 'Coupling λ', 0],
 ];
 const advanced = [
