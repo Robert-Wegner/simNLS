@@ -2,6 +2,8 @@
 
 A WebGL2 simulator for the two scalar fields and seven-component spinor in [the spinor evolution specification](spinor_nls_evolution_spec.md). It uses the phase-and-amplitude decoder (Variant A), the A6 density-conditioned interaction energy, and its complete Hamiltonian derivatives.
 
+The architecture selector also offers the H24 model from [the addendum](markdown_addendum.md), with 24 decoded weights and biases and a fully connected 3–3–3 network. Select an architecture and reset to apply it. H24 starts at a 128² grid and Δt = 0.005. Its weight and bias gains apply on reset, and the fixed-genome control starts at zero with editable raw genes. The selected-gene view and inspector show raw and effective genes. H24's all-gene variation includes all 24 coordinates.
+
 ## Run the spinor simulator
 
 From the repository root, run `npm run dev` (or `node server.js`) and open <http://localhost:5173/>. Start with **Run**, or select **Step** to advance once. A browser with WebGL2 and `EXT_color_buffer_float` is required. `npm run build` (or `node build.js`) writes a static app to `spinor/dist/` for HTTP hosting.
@@ -15,6 +17,8 @@ The solver uses a periodic Fourier kinetic step and the frozen-star midpoint upd
 **Use suggested Δt** sets a starting timestep to min(0.01, 0.16 Δx²/max(d₁,d₂,d₃)) from the currently entered grid, box size, and dispersion coefficients. Reset applies it. This heuristic does not account for nonlinear densities or guarantee accuracy or stability. Compare smaller timesteps and monitor the diagnostics. FPS counts completed simulation batches per second and steps/s counts completed solver steps, including rendering, synchronization, and diagnostics. Both are measured while running and depend on browser refresh and hardware.
 
 **A gene variation**, **B gene variation**, and **All gene variation** show the root-mean-square change in the selected decoded genes between each cell and its four nearest neighbors, divided by grid spacing. Dark blue indicates spatial consistency and yellow indicates stronger variation. The views wrap at the domain edges and only compare cells with spinor density at or above 0.08. Gray marks cells without a usable comparison. The cell inspector shows the change per unit distance and the number of neighbors used. Use the corresponding gene color view or inspector values to tell which genes are present within a consistent region.
+
+**Custom genetic color key** projects all decoded genes into three fixed color channels and applies a repeating sine mapping. Similar genomes produce similar colors locally, while different genomes can share a color. Color sensitivity controls the rate of repetition. The view fades to black at low spinor density and shows the spinor's decoded genome in both dynamical and fixed-genome modes.
 
 Turn on **Copy cell on click** in the field toolbar to copy each clicked cell's inspector values, coordinates, step, and simulated time as tab-separated text.
 

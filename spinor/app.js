@@ -1,6 +1,6 @@
 import { SpinorGPU } from './gpu.js';
 import { initialState } from './initial.js';
-import { coefficients, controlGenome, defaults, geneNames } from './model.js';
+import { coefficients, controlGenome, defaults, geneNames, h24Defaults, h24Names } from './model.js';
 import { phaseDensityFloor } from './shaders.js';
 
 const $ = id => document.getElementById(id);
@@ -15,6 +15,8 @@ const legends = [
   'Blue: negative · Orange: positive', 'Blue: negative · Orange: positive', 'Blue: negative · Orange: positive',
   variationLegend, variationLegend, variationLegend,
   phaseLegend, phaseLegend, phaseLegend, phaseLegend,
+  'Blue · negative   Gray · zero   Orange · positive',
+  'Similar colors can indicate similar genomes · colors repeat · low spinor density fades to black',
 ];
 const basic = [
   ['length', 'Box length L', 0.001], ['dt', 'Time step Δt', 1e-12],
@@ -44,6 +46,16 @@ function numberField(parent, [id, label, min, step = 'any', max], initial) {
 for (const field of basic) numberField('basic', field, defaults[field[0]]);
 for (const field of advanced) numberField('advanced', field, defaults[field[0]]);
 const geneInputs = geneNames.map((name, i) => numberField('fixedGenes', ['gene' + i, name, -1, 'any', 1], controlGenome[i]));
+const h24Inputs = h24Names.map((name, i) => numberField('fixedGenes', ['hgene' + i, name, -1, 'any', 1], 0));
+for (const field of [['weightGain', 'Weight gain', 0], ['biasGain', 'Bias gain', 0]]) {
+  numberField('h24Gains', field, h24Defaults[field[0]]);
+}
+for (let i = 0; i < h24Names.length; i++) {
+  const option = document.createElement('option');
+  option.value = i;
+  option.textContent = h24Names[i];
+  $('selectedGene').append(option);
+}
 
 let simulation, parameters, initial, history = [];
 let running = false, fence = null, submitted = 0, completed = 0, lastSample = 0, sampleRequested = false;
@@ -61,17 +73,30 @@ function resetPerformance() {
 
 function presetControls() {
   const mode = $('preset').value;
+  const h24 = $('architecture').value === 'h24';
   $('lambda').disabled = mode === 'decoupled';
   $('fixedSettings').hidden = mode !== 'fixed';
-  for (const input of geneInputs) input.disabled = mode !== 'fixed';
+  for (const input of geneInputs) {
+    input.disabled = mode !== 'fixed' || h24;
+    input.parentElement.hidden = h24;
+  }
+  for (const input of h24Inputs) {
+    input.disabled = mode !== 'fixed' || !h24;
+    input.parentElement.hidden = !h24;
+  }
+  $('h24Gains').hidden = !h24;
+  for (const id of ['weightGain', 'biasGain']) $(id).disabled = !h24;
+  for (const id of ['gain', 'center']) { $(id).parentElement.hidden = h24; $(id).disabled = h24; }
 }
 
 function readParameters() {
   const mode = $('preset').value;
+  const architecture = $('architecture').value;
   const values = Object.fromEntries([...basic, ...advanced].map(([id]) => [id, $(id).valueAsNumber]));
-  const fixed = mode === 'fixed' ? geneInputs.map(input => input.valueAsNumber) : null;
+  const fixed = mode === 'fixed' ? (architecture === 'h24' ? h24Inputs : geneInputs).map(input => input.valueAsNumber) : null;
   if (fixed && Math.hypot(...fixed) > 1) throw new Error('The fixed genome must have Euclidean norm at most 1.');
-  return { ...values, grid: Number($('grid').value), relativePhases: $('relativePhases').checked,
+  return { ...values, architecture, weightGain: $('weightGain').valueAsNumber, biasGain: $('biasGain').valueAsNumber,
+    grid: Number($('grid').value), relativePhases: $('relativePhases').checked,
     lambda: mode === 'decoupled' ? 0 : values.lambda, fixed, mode };
 }
 
@@ -106,6 +131,10 @@ function reset() {
     simulation?.dispose();
     simulation = next;
     parameters = config;
+    configureArchitectureViews(config.architecture === 'h24');
+    $('modelDescription').textContent = config.architecture === 'h24'
+      ? 'Hamiltonian wave simulation · Variant A / H24'
+      : 'Hamiltonian wave simulation · Variant A / A6';
     initial = baseline;
     running = false;
     resetPerformance();
@@ -179,20 +208,28 @@ function inspect(step = completed) {
   const physicalX = x * length / grid, physicalY = y * length / grid;
   $('position').textContent = `x ${physicalX.toFixed(2)} · y ${physicalY.toFixed(2)} · step ${step}`;
   const show = value => value.toPrecision(5);
+  const names = parameters.architecture === 'h24' ? h24Names : geneNames;
   const values = [
     ...cell.rho.map((value, i) => [['ρ₁', 'n', 'ρ₃'][i], show(value)]),
-    ...cell.theta.map((value, i) => [geneNames[i], cell.rho[1] > 1e-8 ? show(value) : '—']),
-    ['A change per unit distance', variation ? show(variation.a) : '—'],
-    ['B change per unit distance', variation ? show(variation.b) : '—'],
+    ...cell.theta.map((value, i) => [names[i], cell.rho[1] > 1e-8 ? show(value) : '—']),
+    ...(parameters.architecture === 'h24' ? [] : [
+      ['A change per unit distance', variation ? show(variation.a) : '—'],
+      ['B change per unit distance', variation ? show(variation.b) : '—'],
+    ]),
     ['All-gene change per unit distance', variation ? show(variation.all) : '—'],
     ['Neighbors used for variation', variation ? `${variation.neighbors} / 4` : '—'],
     ...cell.coupling.map((value, i) => [['G₁₂', 'G₁₃', 'G₂₃'][i], show(value)]),
     ['Genetic V₁', show(cell.genetic[0])], ['Genetic V₃', show(cell.genetic[1])], ['Interaction energy', show(cell.W)],
   ];
+  if (parameters.architecture === 'h24') {
+    values.push(['Genome norm', show(Math.hypot(...cell.theta))],
+      ['Reference fraction', cell.rho[1] > 1e-8 ? show((wave[2]**2 + wave[3]**2)/cell.rho[1]) : '—'],
+      ['Internal coupling norm', show(Math.hypot(...cell.b))]);
+  }
   const mode = Number($('view').value);
-  if (mode >= 13) {
+  if (mode >= 13 && mode <= 16) {
     const component = Number($('phaseComponent').value);
-    const offset = mode === 13 ? 0 : mode === 14 ? 16 : 2 + 2 * component;
+    const offset = mode === 13 ? 0 : mode === 14 ? wave.length - 2 : 2 + 2 * component;
     const re = wave[offset], im = wave[offset + 1];
     const density = re * re + im * im;
     const relative = mode === 16;
@@ -202,6 +239,11 @@ function inspect(step = completed) {
     const name = mode === 13 ? 'ψ₁' : mode === 14 ? 'ψ₃' : $('phaseComponent').selectedOptions[0].textContent;
     const label = relative ? `Phase of ${name} relative to Z₀ (rad)` : `Phase of ${name} (rad)`;
     values.push([label, Math.min(density, referenceDensity) > phaseDensityFloor ? show(angle) : '—']);
+  }
+  if (parameters.architecture === 'h24') {
+    const k = Number($('selectedGene').value);
+    const scale = (k < 9 || (k >= 12 && k < 21)) ? parameters.weightGain*Math.sqrt(8) : parameters.biasGain*Math.sqrt(24);
+    values.push(['Selected gene', names[k]], ['Effective value', cell.rho[1] > 1e-8 ? show(cell.theta[k]*scale) : '—']);
   }
   $('inspection').replaceChildren(...entries(values));
   return [
@@ -237,10 +279,11 @@ function refresh() {
   const mode = Number($('view').value);
   $('legend').textContent = legends[mode];
   $('legend').title = mode >= 10 && mode <= 12 ? 'Compares the decoded genes with adjacent cells. Both cells need spinor density of at least 0.08.' : '';
-  $('phaseLegend').hidden = mode < 13;
+  $('phaseLegend').hidden = mode < 13 || mode > 16;
   const meanDensity = initial.masses.map(mass => mass / parameters.length ** 2);
   simulation.render({ mode, exposure: Number($('exposure').value), tone: Number($('tone').value), meanDensity,
-    phaseComponent: Number($('phaseComponent').value) });
+    phaseComponent: Number($('phaseComponent').value), geneIndex: Number($('selectedGene').value),
+    colorSensitivity: Number($('colorSensitivity').value) });
   $('time').textContent = (completed * parameters.dt).toFixed(4);
   $('stepCount').textContent = completed.toLocaleString();
   redraw = false;
@@ -329,8 +372,34 @@ function download(extension, mime, body) {
 $('settings').addEventListener('submit', event => { event.preventDefault(); reset(); });
 $('settings').addEventListener('change', event => {
   if (event.target.id === 'preset') presetControls();
+  if (event.target.id === 'architecture') {
+    const h24 = $('architecture').value === 'h24';
+    $('grid').value = h24 ? '128' : '256';
+    $('dt').value = h24 ? '0.005' : '0.01';
+    presetControls();
+  }
   if (event.target.id !== 'batch') $('pending').hidden = false;
 });
+
+function configureArchitectureViews(h24) {
+    $('phaseComponent').replaceChildren(...Array.from({ length: h24 ? 25 : 7 }, (_, i) => {
+      const option = document.createElement('option');
+      option.value = i;
+      option.textContent = `Z${i}`;
+      option.selected = i === 1;
+      return option;
+    }));
+    for (const value of ['4','5','10','11']) {
+      $('view').querySelector(`option[value="${value}"]`).disabled = h24;
+    }
+    $('view').querySelector('option[value="17"]').disabled = !h24;
+    if (h24 && [4,5,10,11].includes(Number($('view').value))) {
+      $('view').value = '0';
+      $('view').dispatchEvent(new Event('input'));
+    }
+    if (!h24 && Number($('view').value) === 17) $('view').value = '0';
+    $('view').dispatchEvent(new Event('input'));
+}
 $('newSeed').addEventListener('click', () => {
   $('seed').value = crypto.getRandomValues(new Uint32Array(1))[0];
   $('pending').hidden = false;
@@ -367,12 +436,16 @@ $('step').addEventListener('click', () => {
 for (const id of ['tone', 'exposure']) $(id).addEventListener('input', () => { redraw = true; });
 $('view').addEventListener('input', () => {
   const mode = Number($('view').value), component = $('phaseComponent');
-  $('phaseControls').hidden = mode < 15;
+  $('phaseControls').hidden = mode !== 15 && mode !== 16;
+  $('geneControls').hidden = mode !== 17;
+  $('colorKeyControls').hidden = mode !== 18;
   component.options[0].disabled = mode === 16;
   if (mode === 16 && component.value === '0') component.value = '1';
   redraw = inspectRequested = true;
 });
 $('phaseComponent').addEventListener('input', () => { redraw = inspectRequested = true; });
+$('selectedGene').addEventListener('input', () => { redraw = inspectRequested = true; });
+$('colorSensitivity').addEventListener('input', () => { redraw = true; });
 $('copyOnClick').addEventListener('change', clearCopyStatus);
 canvas.addEventListener('pointerdown', event => {
   if (!simulation || lost || event.button !== 0 || !event.isPrimary) return;

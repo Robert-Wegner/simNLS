@@ -316,8 +316,8 @@ export const display = preamble + physics + `
 uniform sampler2DArray source;
 uniform sampler2D variation;
 uniform vec2 viewport;
-uniform int grid, mode, tone, phaseComponent;
-uniform float exposure;
+uniform int grid, mode, tone, phaseComponent, geneIndex;
+uniform float exposure, colorSensitivity;
 uniform vec3 meanDensity;
 out vec4 result;
 vec3 densityColor(vec3 rho, vec3 mean) {
@@ -345,11 +345,11 @@ vec3 phaseColor(Wave u) {
 }
 void main() {
   ivec2 at = min(ivec2(gl_FragCoord.xy / viewport * float(grid)), ivec2(grid-1));
-  if (mode >= 13) {
+  if (mode >= 13 && mode <= 16) {
     result = vec4(phaseColor(loadWave(source, at)), 1.0);
     return;
   }
-  if (mode >= 10) {
+  if (mode >= 10 && mode <= 12) {
     vec3 change = texelFetch(variation, at, 0).rgb;
     float value = mode == 10 ? change.x : mode == 11 ? change.y : sqrt(0.5 * dot(change.xy, change.xy));
     vec3 dark = vec3(0.03, 0.08, 0.16);
@@ -360,6 +360,22 @@ void main() {
   }
   Local c = coefficients(loadWave(source, at));
   vec3 color;
+  if (mode == 18) {
+    vec3 projection = vec3(0);
+    for (int k = 0; k < 6; k++) {
+      float index = float(k + 1);
+      vec3 weights = cos(index * vec3(1.37, 2.19, 2.93));
+      projection += c.theta[k] * weights;
+    }
+    color = 0.5 + 0.5 * sin(colorSensitivity * projection + vec3(0.0, 2.0943951, 4.1887902));
+    result = vec4(color * smoothstep(0.0, geneVisibilityDensity, c.rho.y), 1.0);
+    return;
+  }
+  if (mode == 17) {
+    float visibility = smoothstep(0.0, geneVisibilityDensity, c.rho.y);
+    result = vec4(signedColor(c.theta[geneIndex]) * visibility, 1.0);
+    return;
+  }
   if (mode == 0) color = densityColor(c.rho, meanDensity);
   else if (mode <= 3) color = densityColor(vec3(c.rho[mode-1]), vec3(meanDensity[mode-1]));
   else if (mode <= 5) {

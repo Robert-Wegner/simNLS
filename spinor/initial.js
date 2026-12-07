@@ -43,7 +43,8 @@ export function periodicPerlin(random, scale = 1) {
   };
 }
 
-export function initialState({ grid, seed, noiseScale = 1, relativePhases }) {
+export function initialState({ grid, seed, noiseScale = 1, relativePhases, architecture }) {
+  if (architecture === 'h24') return initialH24({ grid, seed, noiseScale, relativePhases });
   const random = randomFromSeed(seed);
   const textures = Array.from({ length: 18 }, () => periodicPerlin(random, noiseScale));
   const state = new Float64Array(grid * grid * stride);
@@ -69,6 +70,38 @@ export function initialState({ grid, seed, noiseScale = 1, relativePhases }) {
         const relative = relativePhases ? 0.15 * texture[12 + k] : 0;
         write(i + 4 + 2 * k, a2 * z[k + 1], 0.3 * texture[4] + relative);
       }
+    }
+  }
+  return state;
+}
+
+function initialH24({ grid, seed, noiseScale, relativePhases }) {
+  const baselineRandom = randomFromSeed(seed);
+  const physical = Array.from({ length: 6 }, () => periodicPerlin(baselineRandom, noiseScale));
+  const geneticRandom = randomFromSeed((seed ^ 0x9e3779b9) >>> 0);
+  const real = Array.from({ length: 24 }, () => periodicPerlin(geneticRandom, noiseScale));
+  const imaginary = Array.from({ length: 24 }, () => periodicPerlin(geneticRandom, noiseScale));
+  const state = new Float64Array(grid * grid * 54);
+  for (let y = 0; y < grid; y++) {
+    for (let x = 0; x < grid; x++) {
+      const xx = x / grid, yy = y / grid, offset = 54 * (y * grid + x);
+      const texture = physical.map(fn => fn(xx, yy));
+      const amplitudes = [0.45, 0.55, 0.45].map((value, i) => Math.sqrt(value * (1 + 0.08 * texture[i])));
+      const phases = texture.slice(3).map(value => 0.3 * value);
+      const a = real.map(fn => fn(xx, yy));
+      const b = imaginary.map(fn => relativePhases ? 0.5 * fn(xx, yy) : 0);
+      const norm = Math.hypot(...a, ...b);
+      if (norm === 0) a[0] = 1;
+      const normalization = norm || 1;
+      function write(index, re, im, angle) {
+        state[offset+index] = re * Math.cos(angle) - im * Math.sin(angle);
+        state[offset+index+1] = re * Math.sin(angle) + im * Math.cos(angle);
+      }
+      write(0, amplitudes[0], 0, phases[0]);
+      write(52, amplitudes[2], 0, phases[2]);
+      const spinAmplitude = amplitudes[1] / Math.SQRT2;
+      write(2, spinAmplitude, 0, phases[1]);
+      for (let k = 0; k < 24; k++) write(4+2*k, spinAmplitude*a[k]/normalization, spinAmplitude*b[k]/normalization, phases[1]);
     }
   }
   return state;

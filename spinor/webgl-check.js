@@ -1,6 +1,6 @@
 import { SpinorGPU } from './gpu.js';
 import { initialState } from './initial.js';
-import { controlGenome, defaults, encode, stride } from './model.js';
+import { controlGenome, defaults, encode, stride, h24Defaults } from './model.js';
 import { fft2, kinetic, referenceDiagnostics, referenceStep } from './reference.js';
 
 const output = document.getElementById('result');
@@ -12,12 +12,36 @@ function compare(label, actual, expected, tolerance) {
   results.push(`${label}: ${error.toExponential(3)} max absolute error`);
 }
 
+function checkColorKey(gpu, p) {
+  const width = p.architecture === 'h24' ? 54 : 18;
+  const count = width / 2 - 3;
+  const field = new Float64Array(p.grid * p.grid * width);
+  const target = Array(count).fill(0);
+  target[count - 1] = 0.6;
+  for (const [cell, genes] of [[0, target], [1, target], [2, Array(count).fill(0)]]) {
+    encode(genes).forEach((value, i) => { field[cell * width + 2 + 2*i] = value; });
+  }
+  gpu.upload(field);
+  const gl = gpu.gl;
+  gl.canvas.width = gl.canvas.height = p.grid;
+  gpu.render({ mode: 18, exposure: 2.5, tone: 2, meanDensity: [1, 1, 1], colorSensitivity: 6 });
+  const pixels = new Uint8Array(16);
+  gl.readPixels(0, 0, 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  compare('color key identical genomes ' + count, pixels.subarray(0, 4), pixels.subarray(4, 8), 0);
+  if (pixels.slice(0,3).every((v, i) => Math.abs(v - pixels[8+i]) < 5)) {
+    throw new Error('Color key does not respond to the final gene for ' + count + ' genes.');
+  }
+  compare('color key masks vacuum ' + count, pixels.subarray(12, 16), [0, 0, 0, 255], 0);
+  compare('color key leaves wave state unchanged ' + count, gpu.read(), field, 1e-7);
+}
+
 try {
   const p = { ...defaults, grid: 16, length: 20 };
   const original = Float64Array.from(Float32Array.from(initialState(p)));
   const gpu = new SpinorGPU(document.createElement('canvas'), p, original);
   try {
     const gl = gpu.gl;
+    checkColorKey(gpu, p);
     const field = new Float64Array(original.length);
     const uniform = [0.2, 0.1, -0.3, 0, 0.1, 0];
     function writeSpinor(x, y, theta, density) {
@@ -124,6 +148,35 @@ try {
     if (gl.getError() !== gl.NO_ERROR) throw new Error('WebGL reported a graphics error.');
   } finally {
     gpu.dispose();
+  }
+  const h24 = { ...h24Defaults, grid: 16, length: 20 };
+  const h24Initial = Float64Array.from(Float32Array.from(initialState(h24)));
+  const h24gpu = new SpinorGPU(document.createElement('canvas'), h24, h24Initial);
+  try {
+    checkColorKey(h24gpu, h24);
+    h24gpu.upload(h24Initial);
+    compare('H24 packed wave round trip', h24gpu.read(), h24Initial, 0);
+    const expected = h24Initial.slice();
+    for (let i = 0; i < 4; i++) referenceStep(expected, h24);
+    h24gpu.step(4);
+    compare('H24 full step × 4', h24gpu.read(), expected, 1e-5);
+    const actualDiagnostic = h24gpu.diagnostics(), reference = referenceDiagnostics(expected, h24);
+    compare('H24 energy and masses', [...actualDiagnostic.masses, actualDiagnostic.energy],
+      [...reference.masses, reference.energy], 0.001);
+    for (const [label, config] of [
+      ['fixed', { ...h24, fixed: Array(24).fill(0) }],
+      ['decoupled', { ...h24, lambda: 0 }],
+      ['bias only', { ...h24, weightGain: 0 }],
+    ]) {
+      h24gpu.params = config;
+      h24gpu.upload(h24Initial);
+      const state = h24Initial.slice();
+      referenceStep(state, config);
+      h24gpu.step(1);
+      compare('H24 ' + label, h24gpu.read(), state, 1e-5);
+    }
+  } finally {
+    h24gpu.dispose();
   }
   output.dataset.status = 'pass';
   output.textContent = ['PASS', ...results].join('\n');

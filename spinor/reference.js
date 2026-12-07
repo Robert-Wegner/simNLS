@@ -1,4 +1,4 @@
-import { coefficients, components, family, nonlinearStep, stride } from './model.js';
+import { coefficients, modelShape, nonlinearStep, stride } from './model.js';
 
 export function signedMode(index, grid) {
   return index < grid / 2 ? index : index - grid;
@@ -56,29 +56,31 @@ export function fft2(state, grid, inverse = false, width = stride) {
 export function kinetic(state, p, duration) {
   const { grid, length, d1, d2, d3 } = p;
   const d = [d1, d2, d3];
-  fft2(state, grid);
+  const shape = modelShape(p), width = shape.stride;
+  fft2(state, grid, false, width);
   const scale = -0.5 * duration * (2 * Math.PI / length) ** 2;
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
-      const i = stride * (y * grid + x);
+      const i = width * (y * grid + x);
       const angle = scale * (signedMode(x, grid) ** 2 + signedMode(y, grid) ** 2);
       const c = d.map(value => Math.cos(value * angle)), s = d.map(value => Math.sin(value * angle));
-      for (let j = 0; j < components; j++) {
-        const a = i + 2 * j, f = family[j];
+      for (let j = 0; j < shape.components; j++) {
+        const a = i + 2 * j, f = j === 0 ? 0 : j === shape.components - 1 ? 2 : 1;
         const re = state[a], im = state[a + 1];
         state[a] = c[f] * re - s[f] * im;
         state[a + 1] = c[f] * im + s[f] * re;
       }
     }
   }
-  fft2(state, grid, true);
+  fft2(state, grid, true, width);
 }
 
 export function referenceStep(state, p) {
   kinetic(state, p, p.dt / 2);
-  const half = new Float64Array(stride);
-  for (let i = 0; i < state.length; i += stride) {
-    const cell = state.subarray(i, i + stride);
+  const width = modelShape(p).stride;
+  const half = new Float64Array(width);
+  for (let i = 0; i < state.length; i += width) {
+    const cell = state.subarray(i, i + width);
     nonlinearStep(cell, p, p.dt, cell, half);
   }
   kinetic(state, p, p.dt / 2);
@@ -88,24 +90,26 @@ export function referenceStep(state, p) {
 export function referenceDiagnostics(state, p) {
   const { grid, length } = p;
   const area = (length / grid) ** 2;
+  const shape = modelShape(p), width = shape.stride;
   const masses = [0, 0, 0];
   let potential = 0;
-  for (let i = 0; i < state.length; i += stride) {
-    const local = coefficients(state.subarray(i, i + stride), p);
+  for (let i = 0; i < state.length; i += width) {
+    const local = coefficients(state.subarray(i, i + width), p);
     local.rho.forEach((value, j) => { masses[j] += area * value; });
     potential += area * local.energy;
   }
-  const spectral = fft2(state.slice(), grid);
+  const spectral = fft2(state.slice(), grid, false, width);
   const d = [p.d1, p.d2, p.d3];
   let kineticEnergy = 0, tail = 0;
   const scale = 0.5 * area / (grid * grid) * (2 * Math.PI / length) ** 2;
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
       const mx = signedMode(x, grid), my = signedMode(y, grid);
-      const i = stride * (y * grid + x);
+      const i = width * (y * grid + x);
       let weight = 0;
-      for (let j = 0; j < components; j++) {
-        weight += d[family[j]] * (spectral[i + 2 * j] ** 2 + spectral[i + 2 * j + 1] ** 2);
+      for (let j = 0; j < shape.components; j++) {
+        const family = j === 0 ? 0 : j === shape.components - 1 ? 2 : 1;
+        weight += d[family] * (spectral[i + 2 * j] ** 2 + spectral[i + 2 * j + 1] ** 2);
       }
       const energy = scale * (mx * mx + my * my) * weight;
       kineticEnergy += energy;

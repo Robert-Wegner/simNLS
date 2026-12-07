@@ -1,7 +1,6 @@
-import { stride } from './model.js';
+import { modelShape } from './model.js';
 import { display, geneVariation, physicalDiagnostic, reduce, solverShaders, spectralDiagnostic, vertex } from './shaders.js';
-
-const layers = 5;
+import { h24Shader } from './h24-shaders.js';
 
 export class SpinorGPU {
   constructor(canvas, params, state) {
@@ -11,6 +10,9 @@ export class SpinorGPU {
     }
     this.gl = gl;
     this.params = params;
+    this.shape = modelShape(params);
+    const layers = this.shape.layers;
+    this.layers = layers;
     this.grid = params.grid;
     this.resources = [];
     this.programs = new Map();
@@ -80,6 +82,7 @@ export class SpinorGPU {
 
   compile(name, fragment) {
     const gl = this.gl;
+    if (this.params.architecture === 'h24') fragment = h24Shader(fragment);
     const build = (type, source) => {
       const shader = this.keep('Shader', gl.createShader(type));
       gl.shaderSource(shader, source);
@@ -119,6 +122,7 @@ export class SpinorGPU {
 
   bank() {
     const gl = this.gl;
+    const layers = this.layers;
     const tex = this.texture(gl.TEXTURE_2D_ARRAY);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, this.grid, this.grid, layers);
     const fbos = this.targets.map(({ base, count }) => this.framebuffer(count, (attachment, i) => {
@@ -129,11 +133,12 @@ export class SpinorGPU {
 
   upload(state) {
     const gl = this.gl;
+    const { stride, layers } = this.shape;
     const size = this.grid ** 2;
     if (state.length !== size * stride) throw new Error('Wave data does not match the grid.');
     const packed = new Float32Array(size * 4 * layers);
     for (let layer = 0; layer < layers; layer++) {
-      const channels = layer === 4 ? 2 : 4;
+      const channels = layer === layers - 1 ? 2 : 4;
       for (let cell = 0; cell < size; cell++) {
         for (let j = 0; j < channels; j++) packed[(layer * size + cell) * 4 + j] = state[cell * stride + layer * 4 + j];
       }
@@ -172,6 +177,8 @@ export class SpinorGPU {
     this.set('strength', '1f', p.lambda);
     this.set('gain', '1f', p.gain);
     this.set('center', '1f', p.center);
+    this.set('weightGain', '1f', p.weightGain);
+    this.set('biasGain', '1f', p.biasGain);
     this.set('fixedGenome', '1i', Number(Boolean(p.fixed)));
     if (p.fixed) this.set('fixedGenes[0]', '1fv', p.fixed);
   }
@@ -299,7 +306,7 @@ export class SpinorGPU {
     }
   }
 
-  render({ mode, exposure, tone, meanDensity, phaseComponent = 1 }) {
+  render({ mode, exposure, tone, meanDensity, phaseComponent = 1, geneIndex = 0, colorSensitivity = 6 }) {
     const gl = this.gl;
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
     const surface = this.reduction[0];
@@ -313,7 +320,9 @@ export class SpinorGPU {
     this.set('mode', '1i', mode);
     this.set('tone', '1i', tone);
     this.set('phaseComponent', '1i', phaseComponent);
+    this.set('geneIndex', '1i', geneIndex);
     this.set('exposure', '1f', exposure);
+    this.set('colorSensitivity', '1f', colorSensitivity);
     this.set('meanDensity', '3fv', meanDensity);
     this.draw(null, width, height);
   }
@@ -375,12 +384,13 @@ export class SpinorGPU {
 
   read(x = 0, y = 0, width = this.grid, height = this.grid) {
     const gl = this.gl;
+    const { stride, layers } = this.shape;
     const data = new Float32Array(stride * width * height), packed = new Float32Array(4 * width * height);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.readTarget);
     for (let layer = 0; layer < layers; layer++) {
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.current.tex, 0, layer);
       gl.readPixels(x, y, width, height, gl.RGBA, gl.FLOAT, packed);
-      const count = layer === 4 ? 2 : 4;
+      const count = layer === layers - 1 ? 2 : 4;
       for (let cell = 0; cell < width * height; cell++) {
         for (let j = 0; j < count; j++) data[cell * stride + 4 * layer + j] = packed[4 * cell + j];
       }

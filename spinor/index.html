@@ -8,7 +8,7 @@
 </head>
 <body>
   <header class="masthead">
-    <div><h1>Spinor NLS</h1><p>Hamiltonian wave simulation · Variant A / A6</p></div>
+    <div><h1>Spinor NLS</h1><p id="modelDescription">Hamiltonian wave simulation · Variant A / A6</p></div>
     <span id="status" role="status">Initializing WebGL2…</span>
   </header>
   <main>
@@ -34,8 +34,16 @@
                 <option value="15">Spinor component phase</option>
                 <option value="16">Spinor phase relative to Z₀</option>
               </optgroup>
+              <option value="17" disabled>Selected raw gene</option>
+              <option value="18">Custom genetic color key</option>
             </select>
           </label>
+          <div id="colorKeyControls" hidden>
+            <label>Color sensitivity <input type="range" id="colorSensitivity" min="1" max="20" value="6" step="0.5"></label>
+          </div>
+          <div id="geneControls" hidden>
+            <label>Gene <select id="selectedGene"></select></label>
+          </div>
           <div id="phaseControls" hidden>
             <label>Spinor component
               <select id="phaseComponent">
@@ -93,6 +101,12 @@
           <button id="reset" type="submit">Reset</button>
         </div>
         <div class="settings-grid">
+          <label class="wide">Architecture
+            <select id="architecture">
+              <option value="a6">A6 · six genes</option>
+              <option value="h24">H24 · fully connected, 24 genes</option>
+            </select>
+          </label>
           <label class="wide">Model
             <select id="preset">
               <option value="dynamic">Dynamical genome</option>
@@ -111,6 +125,7 @@
         <details>
           <summary>Physical coefficients</summary>
           <div id="advanced" class="settings-grid"></div>
+          <div id="h24Gains" class="settings-grid" hidden></div>
         </details>
         <div id="fixedSettings" hidden>
           <details>
