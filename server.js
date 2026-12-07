@@ -5,7 +5,13 @@ const root = resolve('.');
 const types = {'.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.json':'application/json'};
 http.createServer(async (req,res) => {
   try {
-    const path = resolve(root, '.' + decodeURIComponent(new URL(req.url, 'http://localhost').pathname === '/' ? '/index.html' : new URL(req.url, 'http://localhost').pathname));
+    const pathname = new URL(req.url, 'http://localhost').pathname;
+    if (pathname === '/' || pathname === '/spinor/') {
+      res.writeHead(302, { Location: '/spinor/index.html' });
+      res.end();
+      return;
+    }
+    const path = resolve(root, '.' + decodeURIComponent(pathname));
     if (!path.startsWith(root + sep)) throw new Error('Invalid path');
     const data = await readFile(path); res.writeHead(200, {'Content-Type': types[extname(path)] || 'application/octet-stream'}); res.end(data);
   } catch { res.writeHead(404); res.end('Not found'); }

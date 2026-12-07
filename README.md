@@ -1,17 +1,34 @@
-# 4×4 NLS laboratory
+# Spinor NLS
+
+A WebGL2 simulator for the two scalar fields and seven-component spinor in [the spinor evolution specification](spinor_nls_evolution_spec.md). It uses the phase-and-amplitude decoder (Variant A), the A6 density-conditioned interaction energy, and its complete Hamiltonian derivatives.
+
+## Run the spinor simulator
+
+From the repository root, run `npm run dev` (or `node server.js`) and open <http://localhost:5173/>. Start with **Run**, or select **Step** to advance once. A browser with WebGL2 and `EXT_color_buffer_float` is required. `npm run build` (or `node build.js`) writes a static app to `spinor/dist/` for HTTP hosting.
+
+For GitHub Pages, set the repository's Pages source to **GitHub Actions**. The Pages workflow tests and builds pushes to `main`, then publishes `spinor/dist/` at the site root. It can also be run manually from the Actions tab.
+
+The simulator starts paused with periodic, three-octave Perlin noise seeded with **42**. The density, phase, and genome textures use independent seeded gradient lattices. Enter a **Perlin seed** or select **Generate a seed**, then **Reset** to load it. **Perlin frequency** scales the initial lattice frequencies. Frequency, grid, seed, and physical coefficients take effect on reset. Use the same seed, frequency, and domain to sample the same continuous textures at a different resolution.
+
+The solver uses a periodic Fourier kinetic step and the frozen-star midpoint update. GPU passes process packed complex fields, keep the midpoint inside the local shader, and reuse the spectrum across batches. Mass, energy, and spectral-tail diagnostics use GPU reductions. The displayed tail is the fraction of kinetic energy in modes for which either wave-number coordinate reaches three quarters of its Nyquist limit. The inspector reads the selected cell. JSON export includes the run configuration and diagnostics, and CSV export includes the diagnostic samples.
+
+**Use suggested Δt** sets a starting timestep to min(0.01, 0.16 Δx²/max(d₁,d₂,d₃)) from the currently entered grid, box size, and dispersion coefficients. Reset applies it. This heuristic does not account for nonlinear densities or guarantee accuracy or stability. Compare smaller timesteps and monitor the diagnostics. FPS counts completed simulation batches per second and steps/s counts completed solver steps, including rendering, synchronization, and diagnostics. Both are measured while running and depend on browser refresh and hardware.
+
+**A gene variation**, **B gene variation**, and **All gene variation** show the root-mean-square change in the selected decoded genes between each cell and its four nearest neighbors, divided by grid spacing. Dark blue indicates spatial consistency and yellow indicates stronger variation. The views wrap at the domain edges and only compare cells with spinor density at or above 0.08. Gray marks cells without a usable comparison. The cell inspector shows the change per unit distance and the number of neighbors used. Use the corresponding gene color view or inspector values to tell which genes are present within a consistent region.
+
+Turn on **Copy cell on click** in the field toolbar to copy each clicked cell's inspector values, coordinates, step, and simulated time as tab-separated text.
+
+The **Phase** views show the absolute phase of either scalar fluid or any spinor component. **Spinor phase relative to Z₀** shows the selected component's phase minus the phase of Z₀, wrapped to a single turn. Red represents zero and cyan represents ±π. Brightness follows the amplitude, using the smaller amplitude in the relative view, so phase fades near nodes. The inspector reports the selected phase in radians.
+
+Run `node --test` for the CPU checks. With the dev server running, open <http://localhost:5173/spinor/webgl-check.html> to compare the WebGL2 FFT, dynamics, and diagnostics with the double-precision reference on a small grid.
+
+## Previous version · 4×4 NLS laboratory
 
 A local browser simulator for four interacting fluids, each with four complex wave components. The twelve densities in the other three fluids encode the parameters of a local 4–2–4 neural interaction network for each fluid. No network is trained.
 
 ## Run
 
-With Node.js 20 or newer:
-
-```sh
-npm install
-npm run dev
-```
-
-Open <http://localhost:5173/> in a recent Chrome, Edge, or Firefox. `npm test` runs the CPU tests. `npm run build` copies the static application to `dist/`; serve that directory over HTTP. With Node but no npm, use `node server.js`, `node --test`, and `node build.js`.
+Start the same development server and open <http://localhost:5173/index.html> for the previous simulator. Its static snapshot remains in `dist/`.
 
 WebGL2 is selected when renderable float textures and four draw buffers are available; otherwise the application uses a float64 CPU worker. Select a backend and reset to change it. The browser's **Run WebGL self-test** compares the GPU and CPU results on a small seeded problem.
 

@@ -1,0 +1,73 @@
+:root {
+  color-scheme: dark;
+  font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
+  color: #e5eeec;
+  background: #101716;
+  --border: #314440;
+  --panel: #182321;
+  --muted: #a7b9b5;
+  --accent: #9ce5c7;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.masthead, main { width: min(1190px, calc(100% - 48px)); margin: auto; }
+.masthead { display: flex; justify-content: space-between; gap: 20px; align-items: center; padding: 28px 0 21px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(29px, 4vw, 40px); letter-spacing: -.055em; line-height: 1.15; }
+h2 { font-size: 17px; letter-spacing: -.02em; margin-bottom: 14px; }
+p, small, th, .caption { color: var(--muted); }
+.masthead p { margin-top: 6px; }
+#status { background: #1e332d; color: var(--accent); border: 1px solid #33594d; border-radius: 20px; padding: 5px 12px; white-space: nowrap; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 330px); gap: 18px; padding-bottom: 32px; }
+.workbench, aside { display: grid; align-content: start; gap: 18px; min-width: 0; }
+.surface, .card { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); min-width: 0; }
+.card { padding: 18px; }
+.toolbar, .caption { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 15px; }
+.toolbar { align-items: end; }
+.clipboard-control { align-self: end; }
+#copyStatus { display: block; min-height: 1.45em; font-size: 13px; color: var(--muted); }
+.caption { justify-content: space-between; }
+.performance { padding: 0 15px 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hint { font-size: 12px; }
+#phaseLegend { width: min(100%, 300px); padding: 0 15px 12px; color: var(--muted); font-size: 13px; }
+.phase-gradient { height: 7px; border-radius: 4px; background: linear-gradient(to right, cyan, blue, magenta, red, yellow, lime, cyan); }
+.phase-ticks { display: flex; justify-content: space-between; }
+.plot { position: relative; width: min(100%, 660px, max(360px, calc(100svh - 244px))); margin: auto; aspect-ratio: 1; background: #080e0d; }
+canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+#marker { position: absolute; width: 14px; height: 14px; border: 1px solid white; box-shadow: 0 0 0 1px #111; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+label { display: grid; gap: 5px; font-size: 13px; color: var(--muted); min-width: 0; }
+input, select, button { font: inherit; color: #e5eeec; accent-color: var(--accent); }
+input:not([type=checkbox],[type=range]), select, button { min-width: 0; border: 1px solid #405652; border-radius: 6px; background: #111b19; padding: 6px 8px; }
+input[type=range] { width: 110px; height: 30px; margin: 0; }
+button { cursor: pointer; }
+button:disabled { opacity: .46; cursor: default; }
+.primary { color: #14251e; background: var(--accent); border-color: var(--accent); font-weight: 650; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.transport, .exports { display: flex; gap: 8px; flex-wrap: wrap; }
+.transport { margin-bottom: 14px; }
+.transport button { flex: 1; }
+.settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.wide { grid-column: 1 / -1; }
+.contents { display: contents; }
+.check { display: flex; align-items: center; }
+details { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 12px; }
+summary { cursor: pointer; }
+details .settings-grid { margin-top: 10px; }
+.notice, .error { margin-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice { color: #f3d9a2; }
+.error { color: #ffb5a7; }
+.time { display: flex; gap: 30px; font-variant-numeric: tabular-nums; }
+.time small, .time strong { display: block; }
+.time strong { font-size: 24px; }
+#runConfig { margin: 8px 0; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td, th { text-align: right; padding: 5px 0; border-bottom: 1px solid var(--border); }
+td:first-child, th:first-child { text-align: left; }
+th { font-weight: 500; }
+dl { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 3px 12px; margin: 12px 0; font-variant-numeric: tabular-nums; }
+dt { color: var(--muted); }
+dd { margin: 0; text-align: right; }
+@media (max-width: 760px) {
+  .masthead, main { width: calc(100% - 24px); }
+  main { grid-template-columns: minmax(0, 1fr); }
+}

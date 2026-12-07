@@ -1,4 +1,6 @@
 import { mkdir, copyFile } from 'node:fs/promises';
-await mkdir('dist', { recursive: true });
-for (const file of ['index.html','style.css','noise.js','visualization.js','app.js','model.js','worker.js','gpu.js','reaction-model.js','reaction-gpu.js']) await copyFile(file, `dist/${file}`);
-console.log('Static production files written to dist/');
+await mkdir('spinor/dist', { recursive: true });
+for (const file of ['index.html', 'style.css', 'app.js', 'model.js', 'initial.js', 'gpu.js', 'shaders.js']) {
+  await copyFile(`spinor/${file}`, `spinor/dist/${file}`);
+}
+console.log('Spinor NLS production files written to spinor/dist/');

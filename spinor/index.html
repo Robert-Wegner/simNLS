@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spinor NLS</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="masthead">
+    <div><h1>Spinor NLS</h1><p>Hamiltonian wave simulation · Variant A / A6</p></div>
+    <span id="status" role="status">Initializing WebGL2…</span>
+  </header>
+  <main>
+    <section class="workbench" aria-label="Simulation">
+      <div class="surface">
+        <div class="toolbar">
+          <label>Field view
+            <select id="view">
+              <option value="0">Family densities (RGB)</option>
+              <option value="1">Family 1 density</option><option value="2">Spinor density</option>
+              <option value="3">Family 3 density</option><option value="4">A genes (RGB)</option>
+              <option value="5">B genes (RGB)</option><option value="6">Couplings (RGB)</option>
+              <option value="7">Genetic potential V₁</option><option value="8">Genetic potential V₃</option>
+              <option value="9">Interaction energy</option>
+              <optgroup label="Spatial gene variation">
+                <option value="10">A gene variation</option>
+                <option value="11">B gene variation</option>
+                <option value="12">All gene variation</option>
+              </optgroup>
+              <optgroup label="Phase">
+                <option value="13">Family 1 phase (ψ₁)</option>
+                <option value="14">Family 3 phase (ψ₃)</option>
+                <option value="15">Spinor component phase</option>
+                <option value="16">Spinor phase relative to Z₀</option>
+              </optgroup>
+            </select>
+          </label>
+          <div id="phaseControls" hidden>
+            <label>Spinor component
+              <select id="phaseComponent">
+                <option value="0">Z₀</option><option value="1" selected>Z₁</option>
+                <option value="2">Z₂</option><option value="3">Z₃</option><option value="4">Z₄</option>
+                <option value="5">Z₅</option><option value="6">Z₆</option>
+              </select>
+            </label>
+          </div>
+          <label>Density mapping
+            <select id="tone">
+              <option value="2">Contrast around mean</option>
+              <option value="0">Exponential</option><option value="1">Linear</option>
+            </select>
+          </label>
+          <label>Exposure <input type="range" id="exposure" min="0.2" max="12" value="2.5" step="0.1"></label>
+          <div class="clipboard-control">
+            <label class="check"><input type="checkbox" id="copyOnClick"> Copy cell on click</label>
+            <span id="copyStatus" role="status"></span>
+          </div>
+        </div>
+        <div class="plot">
+          <canvas id="field" aria-label="Periodic field. Click to inspect, or use arrow keys to select a cell." tabindex="0"></canvas>
+          <div id="marker" hidden></div>
+        </div>
+        <div class="caption"><span id="legend"></span><span id="domain"></span></div>
+        <p id="performance" class="performance" aria-live="off">Paused · FPS — · steps/s —</p>
+        <div id="phaseLegend" hidden aria-label="Phase color scale in radians">
+          <div class="phase-gradient"></div>
+          <div class="phase-ticks"><span>−π</span><span>−π/2</span><span>0</span><span>+π/2</span><span>+π</span></div>
+        </div>
+      </div>
+      <section class="card diagnostics" aria-labelledby="diagnostic-title">
+        <h2 id="diagnostic-title">Diagnostics</h2>
+        <div class="time"><span><small>SIMULATED TIME</small><strong id="time">—</strong></span>
+          <span><small>STEP</small><strong id="stepCount">—</strong></span></div>
+        <p id="runConfig"></p>
+        <table aria-label="Conservation diagnostics">
+          <thead><tr><th>Quantity</th><th>Value</th><th>Relative drift</th></tr></thead>
+          <tbody id="metrics"></tbody>
+        </table>
+        <dl id="spectral"></dl>
+        <div class="exports">
+          <button type="button" id="json">Run JSON</button>
+          <button type="button" id="csv">Diagnostics CSV</button>
+        </div>
+      </section>
+    </section>
+    <aside aria-label="Controls and inspection">
+      <form class="card" id="settings">
+        <h2>Run settings</h2>
+        <div class="transport">
+          <button id="run" type="button" class="primary">Run</button>
+          <button id="step" type="button">Step</button>
+          <button id="reset" type="submit">Reset</button>
+        </div>
+        <div class="settings-grid">
+          <label class="wide">Model
+            <select id="preset">
+              <option value="dynamic">Dynamical genome</option>
+              <option value="decoupled">Decoupled baseline (λ = 0)</option>
+              <option value="fixed">Fixed-genome control</option>
+            </select>
+          </label>
+          <label>Grid <select id="grid"><option>128</option><option selected>256</option><option>512</option></select></label>
+          <label>Steps per frame <input id="batch" type="number" min="1" max="64" step="1" value="1" required></label>
+          <div id="basic" class="contents"></div>
+          <button type="button" class="wide" id="suggestDt">Use suggested Δt</button>
+          <p class="wide hint" id="dtSuggestion">Starting estimate based on grid spacing and dispersion. Reset to apply.</p>
+          <button type="button" class="wide" id="newSeed">Generate a seed</button>
+          <label class="check wide"><input id="relativePhases" type="checkbox" checked> Initial relative phases</label>
+        </div>
+        <details>
+          <summary>Physical coefficients</summary>
+          <div id="advanced" class="settings-grid"></div>
+        </details>
+        <div id="fixedSettings" hidden>
+          <details>
+            <summary>Fixed genome coordinates</summary>
+            <div id="fixedGenes" class="settings-grid"></div>
+          </details>
+        </div>
+        <p id="pending" class="notice" hidden>Reset to apply changes to the physical model.</p>
+        <p id="error" class="error" role="alert" hidden></p>
+      </form>
+      <section class="card inspection" aria-labelledby="inspect-title">
+        <h2 id="inspect-title">Cell inspector</h2>
+        <p id="position">Select a cell on the field.</p>
+        <dl id="inspection"></dl>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
