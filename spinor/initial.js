@@ -43,7 +43,8 @@ export function periodicPerlin(random, scale = 1) {
   };
 }
 
-export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, relativePhases, architecture }) {
+export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, relativePhases, architecture, motilityFraction = 0.1 }) {
+  if (architecture === 'h30') return initialH30({ grid, seed, noiseScale, noiseAmplitude, relativePhases, motilityFraction });
   if (architecture === 'h24') return initialH24({ grid, seed, noiseScale, noiseAmplitude, relativePhases });
   const random = randomFromSeed(seed);
   const textures = Array.from({ length: 18 }, () => periodicPerlin(random, noiseScale));
@@ -71,6 +72,81 @@ export function initialState({ grid, seed, noiseScale = 1, noiseAmplitude = 1, r
         write(i + 4 + 2 * k, a2 * z[k + 1], 0.3 * texture[4] + relative);
       }
     }
+  }
+  return state;
+}
+
+// Draw a broad band of torus modes with independent phases. Using the full
+// integer lattice avoids forcing the field to repeat on a smaller tile.
+function periodicFourierNoise(random, frequency) {
+  const radius = Math.ceil(3 * Math.sqrt(frequency));
+  const candidates = [];
+  for (let x = 0; x <= radius; x++) {
+    for (let y = -radius; y <= radius; y++) {
+      if (x === 0 && y <= 0) continue;
+      const length = Math.hypot(x,y);
+      if (length <= radius) candidates.push([x,y,length]);
+    }
+  }
+  const modes = [];
+  let total = 0;
+  const count = Math.min(20,candidates.length);
+  for (let i = 0; i < count; i++) {
+    const index = Math.floor(random()*candidates.length);
+    const [x,y,length] = candidates[index];
+    candidates[index] = candidates.at(-1);
+    candidates.pop();
+    const weight = Math.exp(-1.6*(length/radius)**2);
+    total += weight;
+    modes.push([x,y,2*Math.PI*random(),weight]);
+  }
+  return (x,y) => {
+    let value = 0;
+    for (const [kx,ky,phase,weight] of modes) value += weight*Math.cos(kx*x+ky*y+phase);
+    return value / total;
+  };
+}
+
+function initialH30({ grid, seed, noiseScale, noiseAmplitude, relativePhases, motilityFraction }) {
+  const physicalRandom = randomFromSeed(seed);
+  const physical = Array.from({ length: 6 }, () => periodicPerlin(physicalRandom,noiseScale));
+  const geneticRandom = randomFromSeed((seed ^ 0x9e3779b9) >>> 0);
+  const neural = Array.from({ length: relativePhases ? 56 : 28 }, () => periodicFourierNoise(geneticRandom,noiseScale));
+  const motilityRandom = randomFromSeed((seed ^ 0x85ebca6b) >>> 0);
+  const direction = periodicFourierNoise(motilityRandom,noiseScale);
+  const twist = periodicFourierNoise(motilityRandom,noiseScale);
+  const heading = 2*Math.PI*motilityRandom();
+  const state = new Float64Array(grid*grid*66);
+  const texture = new Float64Array(neural.length);
+  for (let y = 0; y < grid; y++) for (let x = 0; x < grid; x++) {
+    const xx = x/grid, yy = y/grid, offset = 66*(y*grid+x);
+    const fx = 2*Math.PI*xx, fy = 2*Math.PI*yy;
+    const rho = [0.45,0.55,0.45].map((value,i) => value*(1+0.08*noiseAmplitude*physical[i](xx,yy)));
+    const phases = physical.slice(3).map(noise => 0.3*noiseAmplitude*noise(xx,yy));
+    const write = (j,re,im,phase) => {
+      state[offset+j] = re*Math.cos(phase)-im*Math.sin(phase);
+      state[offset+j+1] = re*Math.sin(phase)+im*Math.cos(phase);
+    };
+    write(0,Math.sqrt(rho[0]),0,phases[0]);
+    write(64,Math.sqrt(rho[2]),0,phases[2]);
+    const reference = Math.sqrt(rho[1])/Math.hypot(1,noiseAmplitude);
+    write(2,reference,0,phases[1]);
+    if (noiseAmplitude === 0) continue;
+    neural.forEach((noise,i) => { texture[i] = noise(fx,fy)*(i >= 28 ? 0.5 : 1); });
+    const norm = Math.hypot(...texture);
+    if (norm === 0) texture[0] = 1;
+    const internal = reference*noiseAmplitude;
+    const neuralAmplitude = internal*Math.sqrt(1-motilityFraction)/(norm || 1);
+    for (let k = 0; k < 28; k++) {
+      write(4+2*k,neuralAmplitude*texture[k],relativePhases ? neuralAmplitude*texture[k+28] : 0,phases[1]);
+    }
+    // Sample a smooth angle directly, so the two-component block never divides
+    // by a near-zero vector, even in the real-only initialization.
+    const angle = heading+12*direction(fx,fy);
+    const phaseOffset = relativePhases ? 0.8*twist(fx,fy) : 0;
+    const motility = internal*Math.sqrt(motilityFraction);
+    write(60,motility*Math.cos(angle),0,phases[1]+phaseOffset);
+    write(62,motility*Math.sin(angle),0,phases[1]-phaseOffset);
   }
   return state;
 }

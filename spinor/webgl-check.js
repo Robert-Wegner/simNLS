@@ -1,6 +1,6 @@
 import { SpinorGPU } from './gpu.js';
 import { initialState } from './initial.js';
-import { controlGenome, defaults, encode, stride, h24Defaults } from './model.js';
+import { controlGenome, defaults, encode, nonlinearStep, stride, h24Defaults, h30Defaults } from './model.js';
 import { fft2, kinetic, referenceDiagnostics, referenceStep } from './reference.js';
 
 const output = document.getElementById('result');
@@ -177,6 +177,49 @@ try {
     }
   } finally {
     h24gpu.dispose();
+  }
+  const h30 = { ...h30Defaults, grid: 8, length: 20 };
+  const h30Initial = Float32Array.from(initialState(h30));
+  const h30gpu = new SpinorGPU(document.createElement('canvas'), h30, h30Initial);
+  try {
+    compare('H30 packed wave round trip', h30gpu.read(), h30Initial, 0);
+    const gl = h30gpu.gl, last = h30gpu.layers-1;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,h30gpu.readTarget);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,h30gpu.current.tex,0,last);
+    const packed = new Float32Array(4);
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,packed);
+    compare('H30 final layer padding',packed,[...h30Initial.subarray(64,66),0,0],0);
+    const local = Float64Array.from(h30Initial);
+    for (let i=0;i<local.length;i+=66) {
+      const cell=local.subarray(i,i+66);
+      nonlinearStep(cell,h30,h30.dt,cell);
+    }
+    h30gpu.local(h30.dt);
+    compare('H30 local conversion',h30gpu.read(),local,2e-6);
+    const spectral = Float64Array.from(h30Initial);
+    h30gpu.upload(h30Initial);
+    kinetic(spectral,h30,0.12);
+    h30gpu.kinetic(0.12);
+    compare('H30 Fourier SOC',h30gpu.read(),spectral,2e-6);
+    for (const [label, overrides] of [
+      ['both',{}], ['no coupling',{eta:0,nu:0}], ['SOC only',{eta:0}], ['constant only',{nu:0,conversion:'constant'}],
+      ['neural only',{nu:0}], ['fixed',{ fixed: Array(28).fill(0.08) }],
+    ]) {
+      const config = { ...h30,...overrides }, state = Float64Array.from(h30Initial);
+      h30gpu.params = config;
+      h30gpu.upload(h30Initial);
+      for (let i=0;i<4;i++) referenceStep(state,config);
+      h30gpu.step(4);
+      compare('H30 '+label,h30gpu.read(),state,3e-6);
+      const a=h30gpu.diagnostics(), b=referenceDiagnostics(state,config);
+      compare('H30 diagnostics '+label,[...a.masses,a.energy,a.soc,a.tail],[...b.masses,b.energy,b.soc,b.tail],5e-4);
+    }
+    for (const mode of [12,17,18,19,20,21,22,23]) {
+      h30gpu.render({mode,exposure:2,tone:2,meanDensity:[1,1,1],geneIndex:29});
+    }
+    if (gl.getError() !== gl.NO_ERROR) throw new Error('H30 reported a graphics error.');
+  } finally {
+    h30gpu.dispose();
   }
   output.dataset.status = 'pass';
   output.textContent = ['PASS', ...results].join('\n');

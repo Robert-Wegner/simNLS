@@ -1,6 +1,7 @@
 import { modelShape } from './model.js';
 import { display, geneVariation, physicalDiagnostic, reduce, solverShaders, spectralDiagnostic, vertex } from './shaders.js';
 import { h24Shader } from './h24-shaders.js';
+import { h30Shader } from './h30-shaders.js';
 
 export class SpinorGPU {
   constructor(canvas, params, state) {
@@ -83,6 +84,7 @@ export class SpinorGPU {
   compile(name, fragment) {
     const gl = this.gl;
     if (this.params.architecture === 'h24') fragment = h24Shader(fragment);
+    if (this.params.architecture === 'h30') fragment = h30Shader(fragment);
     const build = (type, source) => {
       const shader = this.keep('Shader', gl.createShader(type));
       gl.shaderSource(shader, source);
@@ -179,6 +181,8 @@ export class SpinorGPU {
     this.set('center', '1f', p.center);
     this.set('weightGain', '1f', p.weightGain);
     this.set('biasGain', '1f', p.biasGain);
+    this.set('eta', '1f', p.eta);
+    this.set('constantConversion', '1i', Number(p.conversion === 'constant'));
     this.set('fixedGenome', '1i', Number(Boolean(p.fixed)));
     if (p.fixed) this.set('fixedGenes[0]', '1fv', p.fixed);
   }
@@ -237,7 +241,10 @@ export class SpinorGPU {
     const tex = this.phaseTexture(duration);
     if (!reuse || !this.hasSpectrum) this.fft();
     const source = reuse && this.hasSpectrum ? this.spectrum : this.current;
-    this.packed('kinetic', source, this.spare, () => this.bind('phases', 1, tex));
+    this.packed('kinetic', source, this.spare, () => {
+      this.bind('phases', 1, tex);
+      this.set('socGrid', '1i', this.grid);
+    });
     [this.current, this.spare] = [this.spare, this.current];
     this.hasSpectrum = false;
     if (retain) {
@@ -254,8 +261,8 @@ export class SpinorGPU {
 
   phaseTexture(duration) {
     const gl = this.gl;
-    const { d1, d2, d3, length } = this.params;
-    const key = [duration, d1, d2, d3, length].join(',');
+    const { d1, d2, d3, length, nu = 0 } = this.params;
+    const key = [duration, d1, d2, d3, length, nu].join(',');
     const hit = this.kineticPhases.findIndex(slot => slot.key === key);
     if (hit >= 0) {
       const [slot] = this.kineticPhases.splice(hit, 1);
@@ -278,6 +285,11 @@ export class SpinorGPU {
         values[i + 3] = Math.sin(d2 * angle);
         values[planeSize + i] = Math.cos(d3 * angle);
         values[planeSize + i + 1] = Math.sin(d3 * angle);
+        if (nu !== 0) {
+          const socAngle = duration*nu*2*Math.PI/length * Math.hypot(kx,ky);
+          values[planeSize+i+2] = -2*Math.sin(socAngle/2)**2;
+          values[planeSize+i+3] = Math.sin(socAngle);
+        }
       }
     }
     gl.activeTexture(gl.TEXTURE0 + 1);
@@ -310,7 +322,7 @@ export class SpinorGPU {
     const gl = this.gl;
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
     const surface = this.reduction[0];
-    if (mode >= 10 && mode <= 12) this.drawGeneVariation(surface, [0, 0]);
+    if ((mode >= 10 && mode <= 12) || mode === 23) this.drawGeneVariation(surface, [0, 0]);
     this.use('display');
     this.bind('source', 0, this.current.tex);
     this.bind('variation', 1, surface.tex, gl.TEXTURE_2D);
@@ -375,11 +387,13 @@ export class SpinorGPU {
       this.current = physical;
       this.hasSpectrum = true;
     }
-    const [kinetic, tail] = this.reduceDiagnostic('spectral', this.spectrum,
-      () => this.dispersionUniforms(0.5 * area / this.grid ** 2));
+    const [kinetic, tail, soc] = this.reduceDiagnostic('spectral', this.spectrum, () => {
+      this.dispersionUniforms(0.5 * area / this.grid ** 2);
+      this.set('socEnergyScale', '1f', (this.params.nu ?? 0)*2*Math.PI/this.params.length * area/this.grid**2);
+    });
     const potential = area * local;
     return { masses: [area * m1, area * m2, area * m3], potential, kinetic,
-      energy: potential + kinetic, tail: kinetic ? tail / kinetic : 0 };
+      soc, energy: potential + kinetic + soc, tail: kinetic ? tail / kinetic : 0 };
   }
 
   read(x = 0, y = 0, width = this.grid, height = this.grid) {

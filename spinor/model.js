@@ -15,8 +15,11 @@ export const h24Names = [
   ...Array.from({ length: 3 }, (_, i) => `b2[${i}]`),
 ];
 export const h24Defaults = Object.freeze({ ...defaults, architecture: 'h24', grid: 128, dt: 0.005, weightGain: 1, biasGain: 0.3 });
+export const h30Defaults = Object.freeze({ ...h24Defaults, architecture: 'h30', eta: 0.3, nu: 0.3, conversion: 'neural', motilityFraction: 0.1 });
+export const h30Names = [...h24Names.slice(0, 21), 'W2[3,0]', 'W2[3,1]', 'W2[3,2]',
+  ...Array.from({ length: 4 }, (_, i) => `b2[${i}]`), 'Motility x', 'Motility y'];
 export function modelShape(p) {
-  const genes = p.architecture === 'h24' ? 24 : 6;
+  const genes = p.architecture === 'h30' ? 30 : p.architecture === 'h24' ? 24 : 6;
   return { genes, components: genes + 3, stride: 2 * (genes + 3), layers: (genes + 4) / 2 };
 }
 
@@ -57,19 +60,31 @@ export function interaction([q1, q2, q3], [a12, b12, a13, b13, a23, b23], p) {
 }
 
 export function interactionH24(q, theta, p) {
-  const sw = p.weightGain * Math.sqrt(8), sb = p.biasGain * Math.sqrt(24);
+  return denseInteraction(q, theta, p, false, 0);
+}
+
+export function interactionH30(q, theta, p, coherence) {
+  return denseInteraction(q, theta, p, true, coherence);
+}
+
+function denseInteraction(q, theta, p, h30, coherence) {
+  const count = h30 ? 28 : 24, outputs = h30 ? 4 : 3;
+  const strength = h30 ? p.lambda : 1;
+  const constant = h30 && p.conversion === 'constant';
+  const sw = p.weightGain * Math.sqrt(count / 3), sb = p.biasGain * Math.sqrt(count);
   const input = q.map(value => 2 * value - 1);
   const hidden = Array.from({ length: 3 }, (_, j) => Math.tanh(
     sb * theta[9 + j] + sw * input.reduce((sum, value, i) => sum + theta[3*j+i] * value, 0),
   ));
-  const coupling = Array.from({ length: 3 }, (_, j) => Math.tanh(
-    sb * theta[21+j] + sw * hidden.reduce((sum, value, i) => sum + theta[12+3*j+i] * value, 0),
+  const coupling = Array.from({ length: outputs }, (_, j) => j === 3 && constant ? 1 : Math.tanh(
+    sb * theta[12+3*outputs+j] + sw * hidden.reduce((sum, value, i) => sum + theta[12+3*j+i] * value, 0),
   ));
-  const weight = [q[0], q[0]*q[2], q[2]];
+  const weight = [strength*q[0], strength*q[0]*q[2], strength*q[2]];
+  if (h30) weight.push(constant ? 0 : p.eta * coherence);
   const delta2 = coupling.map((value, i) => weight[i] * (1 - value * value));
   const delta1 = hidden.map((value, j) => (1 - value * value) *
     delta2.reduce((sum, delta, i) => sum + sw * theta[12+3*i+j] * delta, 0));
-  const dq = [coupling[0]+q[2]*coupling[1], 0, coupling[2]+q[0]*coupling[1]];
+  const dq = [strength*(coupling[0]+q[2]*coupling[1]), 0, strength*(coupling[2]+q[0]*coupling[1])];
   for (let i = 0; i < 3; i++) {
     for (let j = 0; j < 3; j++) dq[i] += 2 * sw * theta[3*j+i] * delta1[j];
   }
@@ -79,7 +94,8 @@ export function interactionH24(q, theta, p) {
     ...delta2.flatMap(delta => hidden.map(value => sw * delta * value)),
     ...delta2.map(delta => sb * delta),
   ];
-  return { coupling, F: coupling.reduce((sum, value, i) => sum + weight[i] * value, 0), dq, dg };
+  if (h30) dg.push(0, 0);
+  return { coupling, F: coupling.reduce((sum, value, i) => sum + weight[i] * value, constant ? p.eta * coherence : 0), dq, dg };
 }
 
 export function coefficients(u, p) {
@@ -89,14 +105,21 @@ export function coefficients(u, p) {
   const q = rho.map((value, i) => value / (r[i] + value));
   const slope = r.map((value, i) => value / (value + rho[i]) ** 2);
   const theta = decode(u, n);
-  const { F, coupling, dq, dg } = (p.architecture === 'h24' ? interactionH24 : interaction)(q, p.fixed ?? theta, p);
-  const genetic = [p.lambda * q[1] * slope[0] * dq[0], p.lambda * q[1] * slope[2] * dq[2]];
-  const b = dg.map(value => p.fixed ? 0 : p.lambda * value / (p.r2 + n));
-  const alpha = p.a2 * n + p.lambda * slope[1] * (F + q[1] * dq[1])
+  const h30 = p.architecture === 'h30', genes = p.fixed ?? theta;
+  const last = u.length - 2;
+  const C = h30 ? 2 * (u[0]*u[last] + u[1]*u[last+1]) : 0;
+  const { F, coupling, dq, dg } = h30 ? interactionH30(q, genes, p, C)
+    : (p.architecture === 'h24' ? interactionH24 : interaction)(q, genes, p);
+  const strength = h30 ? 1 : p.lambda;
+  const T = h30 ? p.eta*q[1]*coupling[3] : 0;
+  const genetic = [strength * q[1] * slope[0] * dq[0], strength * q[1] * slope[2] * dq[2]];
+  const b = dg.map(value => p.fixed ? 0 : strength * value / (p.r2 + n));
+  const alpha = p.a2 * n + strength * slope[1] * (F + q[1] * dq[1])
     - b.reduce((sum, value, k) => sum + value * theta[k], 0);
-  const W = p.lambda * q[1] * F;
+  const W = strength * q[1] * F;
   return {
-    rho, theta, coupling, genetic, W, b, alpha,
+    rho, theta, coupling, genetic, W, b, alpha, C, T,
+    exchange: 2*T*(u[0]*u[last+1]-u[1]*u[last]),
     V1: (-p.a1 + p.b1 * a) * a + genetic[0],
     V3: -p.a3 * qSaturable(z, p.s3) + genetic[1],
     energy: (-p.a1 / 2 + p.b1 * a / 3) * a * a + p.a2 * n * n / 2
@@ -119,7 +142,7 @@ function sinc(x) {
   return Math.abs(x) < 1e-3 ? 1 - square / 6 + square * square / 120 : Math.sin(x) / x;
 }
 
-export function frozenAdvance(u, { V1, V3, alpha, b }, h, out = new Float64Array(u.length)) {
+export function frozenAdvance(u, { V1, V3, alpha, b, T = 0 }, h, out = new Float64Array(u.length)) {
   let re = 0, im = 0, r2 = 0;
   for (let k = 0; k < b.length; k++) {
     re += b[k] * u[4 + 2 * k];
@@ -129,9 +152,17 @@ export function frozenAdvance(u, { V1, V3, alpha, b }, h, out = new Float64Array
   const x = h * Math.sqrt(r2);
   const c = Math.cos(x), m = h * sinc(x), v = -0.5 * (h * sinc(x / 2)) ** 2;
   const re0 = u[2], im0 = u[3];
-  rotate(out, 0, u[0], u[1], h * V1);
   const last = u.length - 2;
-  rotate(out, last, u[last], u[last+1], h * V3);
+  if (T === 0) {
+    rotate(out, 0, u[0], u[1], h * V1);
+    rotate(out, last, u[last], u[last+1], h * V3);
+  } else {
+    const z = (V1-V3)/2, mean = h*(V1+V3)/2;
+    const angle = h*Math.hypot(z,T), cos = Math.cos(angle), sin = h*sinc(angle);
+    const [a, ai, w, wi] = [u[0],u[1],u[last],u[last+1]];
+    rotate(out, 0, cos*a + sin*(z*ai+T*wi), cos*ai - sin*(z*a+T*w), mean);
+    rotate(out, last, cos*w + sin*(T*ai-z*wi), cos*wi - sin*(T*a-z*w), mean);
+  }
   rotate(out, 2, c * re0 + m * im, c * im0 - m * re, h * alpha);
   for (let k = 0; k < b.length; k++) {
     const j = 4 + 2 * k;

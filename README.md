@@ -4,13 +4,17 @@ A WebGL2 simulator for the two scalar fields and seven-component spinor in [the 
 
 The architecture selector also offers the H24 model from [the addendum](markdown_addendum.md), with 24 decoded weights and biases and a fully connected 3–3–3 network. Select an architecture and reset to apply it. H24 starts at a 128² grid and Δt = 0.005. Its weight and bias gains apply on reset, and the fixed-genome control starts at zero with editable raw genes. The selected-gene view and inspector show raw and effective genes. H24's all-gene variation includes all 24 coordinates.
 
+[H30](markdown_addendum_h30.md) adds a fourth neural output for coherent scalar conversion and two polarization coordinates for spin–orbit coupling. It starts at 128² and Δt = 0.005. Set conversion η and spin–orbit ν independently in **Physical coefficients** and reset. The decoupled preset disables the two local interaction strengths and leaves ν at the entered setting. With conversion, the diagnostics track conservation of combined scalar mass and spinor mass. The Field view menu includes conversion, scalar exchange, and polarization views.
+
+H30 uses the same Perlin density and common-phase textures as H24. Its internal textures use smooth, seeded Fourier modes on the periodic domain with a range of spatial frequencies and directions. A separate smooth periodic angle sets the initial motility direction and avoids singular normalization of the two motility coordinates. Noise amplitude zero still gives uniform initial fields.
+
 ## Run the spinor simulator
 
 From the repository root, run `npm run dev` (or `node server.js`) and open <http://localhost:5173/>. Start with **Run**, or select **Step** to advance once. A browser with WebGL2 and `EXT_color_buffer_float` is required. `npm run build` (or `node build.js`) writes a static app to `spinor/dist/` for HTTP hosting.
 
 For GitHub Pages, set the repository's Pages source to **GitHub Actions**. The Pages workflow tests and builds pushes to `main`, then publishes `spinor/dist/` at the site root. It can also be run manually from the Actions tab.
 
-The simulator starts paused with periodic, three-octave Perlin noise seeded with **42**. The density, phase, and genome textures use independent seeded gradient lattices. Enter a **Perlin seed** or select **Generate a seed**, then **Reset** to load it. **Perlin frequency** scales the initial lattice frequencies. Frequency, grid, seed, and physical coefficients take effect on reset. Use the same seed, frequency, and domain to sample the same continuous textures at a different resolution.
+The simulator starts paused with periodic noise seeded with **42**. Enter a **Noise seed** or select **Generate a seed**, then **Reset** to load it. **Noise frequency** controls the spatial scale of the initial textures. Frequency, grid, seed, and physical coefficients take effect on reset. Use the same seed, frequency, and domain to sample the same continuous textures at a different resolution.
 
 **Noise amplitude (×)** controls the initial density, phase, and spinor perturbations. Use 0 for uniform initial fields or 1 for the standard amplitude. Apply changes with **Reset**. H24 offsets each internal noise texture within the periodic domain to avoid shared lattice zeros during spinor normalization.
 

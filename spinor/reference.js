@@ -62,6 +62,24 @@ export function kinetic(state, p, duration) {
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
       const i = width * (y * grid + x);
+      if (p.architecture === 'h30' && p.nu !== 0) {
+        const k = 2*Math.PI*p.nu*duration/length;
+        const bx = k*signedMode(x, grid), by = k*signedMode(y, grid);
+        const angle = Math.hypot(bx, by);
+        if (angle > 0) {
+          const dx = bx/angle, dy = by/angle;
+          const cosine = Math.cos(angle), sine = Math.sin(angle);
+          const pr = dx*state[i+60]+dy*state[i+62], pi = dx*state[i+61]+dy*state[i+63];
+          const re = state[i+2], im = state[i+3];
+          const shiftR = (cosine-1)*pr+sine*im, shiftI = (cosine-1)*pi-sine*re;
+          state[i+2] = cosine*re+sine*pi;
+          state[i+3] = cosine*im-sine*pr;
+          state[i+60] += dx*shiftR;
+          state[i+61] += dx*shiftI;
+          state[i+62] += dy*shiftR;
+          state[i+63] += dy*shiftI;
+        }
+      }
       const angle = scale * (signedMode(x, grid) ** 2 + signedMode(y, grid) ** 2);
       const c = d.map(value => Math.cos(value * angle)), s = d.map(value => Math.sin(value * angle));
       for (let j = 0; j < shape.components; j++) {
@@ -100,7 +118,7 @@ export function referenceDiagnostics(state, p) {
   }
   const spectral = fft2(state.slice(), grid, false, width);
   const d = [p.d1, p.d2, p.d3];
-  let kineticEnergy = 0, tail = 0;
+  let kineticEnergy = 0, tail = 0, soc = 0;
   const scale = 0.5 * area / (grid * grid) * (2 * Math.PI / length) ** 2;
   for (let y = 0; y < grid; y++) {
     for (let x = 0; x < grid; x++) {
@@ -112,9 +130,13 @@ export function referenceDiagnostics(state, p) {
         weight += d[family] * (spectral[i + 2 * j] ** 2 + spectral[i + 2 * j + 1] ** 2);
       }
       const energy = scale * (mx * mx + my * my) * weight;
+      if (p.architecture === 'h30') {
+        const overlap = j => spectral[i+2]*spectral[i+j] + spectral[i+3]*spectral[i+j+1];
+        soc += 4*Math.PI*p.nu/length * area/(grid*grid) * (mx*overlap(60)+my*overlap(62));
+      }
       kineticEnergy += energy;
       if (Math.max(Math.abs(mx), Math.abs(my)) >= 3 * grid / 8) tail += energy;
     }
   }
-  return { masses, potential, kinetic: kineticEnergy, energy: potential + kineticEnergy, tail: kineticEnergy ? tail / kineticEnergy : 0 };
+  return { masses, potential, kinetic: kineticEnergy, soc, energy: potential + kineticEnergy + soc, tail: kineticEnergy ? tail / kineticEnergy : 0 };
 }
