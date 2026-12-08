@@ -6,6 +6,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
+from visualizations import VIS_FORMAT, recording_plan, layout, pack_gpu, decode_selective, check_selected_backend
 try:
     import cupy as cp
     from cupyx.scipy.fft import get_fft_plan
@@ -17,7 +18,7 @@ except ImportError:
     display = FileLink = None
 
 SOURCE_COMMIT = '57bc4057483d840d21bde38bf715519e22e7cc61'
-ENGINE_VERSION = 'c34-cuda-warp-v1'
+ENGINE_VERSION = 'c34-cuda-warp-v2-selective'
 FIELDS = ['psi1'] + [f'Z{k}' for k in range(35)] + ['psi3']
 DEFAULTS = dict(format='spinor-nls-settings-v1', architecture='c34', mode='dynamic',
     grid=512, length=128, dt=0.025, seed=420, noiseScale=16, noiseAmplitude=3,
@@ -28,7 +29,7 @@ DEFAULTS = dict(format='spinor-nls-settings-v1', architecture='c34', mode='dynam
     phaseInputScale=1.0, phaseReferenceDensity=1.0, initializePhaseGenes=True)
 OUTPUT_DEFAULTS = dict(duration=1000.0, snapshotInterval=0.8, blockSeconds=100.0,
     maxBlockMiB=512, compressionLevel=0, byteShuffle=False, pollSteps=64,
-    selfTest=True, cudaGraphSteps=31, recording='densityRGB')
+    selfTest=True, cudaGraphSteps=31, recording='densityRGB', visualizations=None)
 
 
 def parse_settings(settings):
@@ -96,9 +97,13 @@ def parse_settings(settings):
         raise ValueError('compressionLevel 0..9, pollSteps >= 1, cudaGraphSteps 0..64.')
     for key in ('byteShuffle','selfTest'):
         if not isinstance(o[key],bool): raise ValueError(f'output.{key} must be boolean.')
-    if o['recording'] not in ('raw','densityRGB'):
-        raise ValueError('output.recording must be raw or densityRGB.')
-    if o['recording']=='densityRGB': o['byteShuffle']=False
+    if o['visualizations'] is not None:
+        keys=recording_plan(o['visualizations'],p)
+        # Preserve the fast original formats for pure full-field or RGB recording.
+        o['recording']='raw' if keys==['fields'] else 'densityRGB' if keys==['densityRGB'] else 'selective'
+    elif o['recording'] not in ('raw','densityRGB'):
+        raise ValueError('output.recording must be raw or densityRGB, or supply output.visualizations.')
+    if o['recording']!='raw': o['byteShuffle']=False
     # All states are at exact integer timesteps. No fractional end step.
     for key in ('duration','snapshotInterval'):
         steps=round(o[key]/p['dt'])
@@ -561,6 +566,15 @@ class C34GPU:
         return cp.asnumpy(self.state,stream=self.stream)
 
     def recorded_frame(self):
+        if self.o['recording']=='selective':
+            with self.stream:
+                if not hasattr(self,'recording_keys'):
+                    self.recording_keys=recording_plan(self.o['visualizations'],self.p)
+                    if self.o['selfTest']:check_selected_backend(self.state,self.p,self.recording_keys,cp)
+                payload,density=pack_gpu(self.state,self.p,self.recording_keys,cp)
+                mass=cp.asnumpy(density.sum(axis=(1,2),dtype=cp.float64),stream=self.stream)*(self.p['length']/self.N)**2
+                if not np.isfinite(mass).all(): raise FloatingPointError('Nonfinite density. Reduce dt.')
+                return cp.asnumpy(payload,stream=self.stream),mass.tolist()
         if self.o['recording']=='raw':
             frame=self.snapshot()
             if not np.isfinite(frame).all():
@@ -592,7 +606,7 @@ def write_block(directory,run_id,index,frames,p,o,initial_mass):
     """Only CPU work. Each ZIP member is a full complex64 state or a rendered RGB8 frame."""
     path=directory/f'block_{index:06d}.zip'; partial=path.with_suffix('.zip.part')
     level=o['compressionLevel']; compressed=level>0
-    rgb=o['recording']=='densityRGB'
+    rgb=o['recording']=='densityRGB'; selective=o['recording']=='selective'
     manifest=dict(format='simnls-c34-raw-block-v1',engine=ENGINE_VERSION,
         source_commit=SOURCE_COMMIT,run_id=run_id,block_index=index,
         settings=p,output=o,fields=FIELDS,grid=p['grid'],length=p['length'],dt=p['dt'],
@@ -609,6 +623,12 @@ def write_block(directory,run_id,index,frames,p,o,initial_mass):
             shape=[p['grid'],p['grid'],3], axes=['y','x','rgb'],
             encoding='rgb8', rendering=dict(mode='densityRGB',tone='exponential',exposure=3))
         manifest.pop('complex_order')
+    if selective:
+        datasets=layout(recording_plan(o['visualizations'],p),p)
+        manifest.update(format=VIS_FORMAT,encoding='datasets-v1',datasets=datasets,
+                        fields=[d['id'] for d in datasets],dtype='|u1',
+                        shape=[sum(d['bytes'] for d in datasets)],axes=['byte'])
+        manifest.pop('complex_order',None)
     try:
         with zipfile.ZipFile(partial,'w',compression=zipfile.ZIP_DEFLATED if compressed else zipfile.ZIP_STORED,
                              compresslevel=level if compressed else None,allowZip64=True) as archive:
@@ -616,7 +636,7 @@ def write_block(directory,run_id,index,frames,p,o,initial_mass):
                 name=f'frame_{step:012d}.bin'
                 # Explicit little-endian. Shuffle groups equal-significance
                 # bytes together before DEFLATE (strictly reversible).
-                if rgb:
+                if rgb or selective:
                     payload=np.ascontiguousarray(frame,dtype=np.uint8)
                 else:
                     raw=np.ascontiguousarray(frame,dtype='<c8').view(np.uint8).reshape(-1,4)
@@ -673,10 +693,12 @@ def read_frame(block,index=-1):
     """Small reference decoder for later viewers; no CuPy required."""
     with zipfile.ZipFile(block) as archive:
         m=json.loads(archive.read('manifest.json')); f=m['frames'][index]
-        if m['format'] not in ('simnls-c34-raw-block-v1','simnls-c28-density-rgb-block-v1'): raise ValueError('Unknown block format.')
+        if m['format'] not in (VIS_FORMAT,'simnls-c34-raw-block-v1','simnls-c28-density-rgb-block-v1'): raise ValueError('Unknown block format.')
         raw=archive.read(f['file'])
         if len(raw)!=f['raw_bytes']: raise ValueError('Unexpected frame byte length.')
-        if m['encoding']=='rgb8':
+        if m['encoding']=='datasets-v1':
+            data=decode_selective(raw,m['datasets'],m['settings'])
+        elif m['encoding']=='rgb8':
             data=np.frombuffer(raw,dtype=np.uint8).reshape(m['shape']).copy()
         elif m['encoding']=='f32-byte-shuffle-4':
             raw=np.frombuffer(raw,np.uint8).reshape(4,-1).T.copy()
@@ -694,7 +716,12 @@ def run_c34(settings):
     name=props['name']; name=name.decode() if isinstance(name,bytes) else name
     print(f'GPU: {name}; CuPy {cp.__version__}; grid {p["grid"]}²; 37 complex64 fields',flush=True)
     total_steps=round(o['duration']/p['dt']); frame_steps=round(o['snapshotInterval']/p['dt'])
-    frame_bytes=(3 if o['recording']=='densityRGB' else 37*8)*p['grid']**2; frames_total=1+math.ceil(total_steps/frame_steps)
+    frame_bytes=(3 if o['recording']=='densityRGB' else 37*8)*p['grid']**2
+    if o['recording']=='selective':
+        descriptors=layout(recording_plan(o['visualizations'],p),p)
+        frame_bytes=sum(d['bytes'] for d in descriptors)
+        print('Stored datasets: '+', '.join(d['id'] for d in descriptors),flush=True)
+    frames_total=1+math.ceil(total_steps/frame_steps)
     print(f'Recording: {o["recording"]}',flush=True)
     print(f'{total_steps:,} steps, {frames_total:,} frames, {frame_bytes/2**20:.2f} MiB/frame, '
           f'{frames_total*frame_bytes/2**30:.2f} GiB total before compression.',flush=True)

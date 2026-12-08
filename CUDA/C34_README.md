@@ -13,7 +13,7 @@ Default: 512² grid, length 128, dt 0.025, seed 420, noiseScale 16, eta0 0.08, e
 - One CUDA warp per site, lanes 2..7 hold two complex amplitudes each. The 37-field FFT and existing RGB format remain independent. Extra frequency shifts and seeded initialization are design choices, not derived unique values.
 
 ## Recording
-DensityRGB is compatible with the existing RGB viewer (same wire format identifier, actual architecture in settings). Full raw C34 states are supported by the Python decoder, not the existing C28-only raw viewer. `read_frame(path,index=-1)` returns state, frame metadata, manifest.
+Use `output.visualizations` to select numerical diagnostics, rendered RGB8 images or full fields. The updated viewer handles both C28 and C34, including full raw C34 states. See [VISUALIZATIONS.md](VISUALIZATIONS.md) for all options. `read_frame(path,index=-1)` returns data, frame metadata and manifest; selective data is a dictionary of dataset arrays. The standalone engine now imports `visualizations.py`, and the notebook embeds both sources.
 
 ## Validation
 CPU-only tests (`python test_c34_cpu.py`) verify local Hamiltonian derivatives against finite differences, mass conservation of the instantaneous local rate, and byte-exact ZIP round trips for RGB/raw/shuffled raw. The original viewer's server was checked against a C34 RGB block. CUDA execution is not available in the authoring environment; the notebook runs GPU-versus-CPU midpoint and Fourier self-tests before evolution. Actual GPU performance and stability remain to be tested. The chosen dt is inherited, not a new convergence guarantee.

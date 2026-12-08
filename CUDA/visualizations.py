@@ -1,0 +1,418 @@
+"""simNLS visualization contract v1. Shared NumPy/CuPy evaluator and renderer.
+All numerical datasets are planar float32 [channel,y,x], except baked RGB8
+[3,y,x]. Raw fields are interleaved Re,Im channels. No evolution code here.
+"""
+import math
+import numpy as np
+
+VIS_FORMAT = 'simnls-visualization-block-v1'
+VIS_VERSION = 1
+VIS_THRESHOLD = .08  # fixed neighbor validity threshold, not a render slider
+
+def gene_count(p):
+    if p['architecture'] not in ('c28','c34'): raise ValueError('Unsupported architecture')
+    return int(p['architecture'][1:])
+
+def field_names(p): return ['psi1']+[f'Z{i}' for i in range(gene_count(p)+1)]+['psi3']
+
+def gene_names(p):
+    return ([f'W1[{i},{j}]' for i in range(3) for j in range(3)]+[f'b1[{i}]' for i in range(3)]+
+            [f'W2[{i},{j}]' for i in range(4) for j in range(3)]+[f'b2[{i}]' for i in range(4)]+
+            ([f'W1phase[{i},{j}]' for i in range(3) for j in range(2)] if gene_count(p)==34 else []))
+
+# One authoritative public catalog: (id, label, category, renderer, datasets).
+VIEWS = [
+ ('densityRGB','Density RGB','Density','densityRGB',('densityRGB',)),
+ ('rho1','Fluid 1 density','Density','density',('rho1',)),
+ ('rho2','Genome density (fluid 2)','Density','density',('rho2',)),
+ ('rho3','Fluid 3 density','Density','density',('rho3',)),
+ ('totalDensity','Total density','Density','density',('totalDensity',)),
+ ('densityFractions','Density fractions RGB','Density','rgbFloat',('densityFractions',)),
+ ('spinorDensity','Selected spinor density','Density','density',('spinorDensities',)),
+ ('spinorAmplitude','Selected spinor amplitude','Density','amplitude',('spinorDensities',)),
+ ('genomeRGB','Genome projection RGB','Genome','genomeRGB',('genomeRGB',)),
+ ('gene','Individual gene','Genome','signedMasked',('genes','rho2')),
+ ('W1RGB','W1 first row RGB','Genome','geneRGB',('W1RGB',)),
+ ('W2RGB','W2 first row RGB','Genome','geneRGB',('W2RGB',)),
+ ('genomeVariation','Genome spatial variation','Genome','variation',('genomeVariation',)),
+ ('alignment','Spinor alignment |B|/n','Genome','grayMasked',('alignment','rho2')),
+ ('tailAlignment','Tail alignment','Genome','grayMasked',('tailAlignment','rho2')),
+ ('neighborOverlap','Neighbor spinor overlap','Genome','gray',('neighborOverlap',)),
+ ('phase1','Fluid 1 phase','Phase','phase',('phase1',)),
+ ('phase3','Fluid 3 phase','Phase','phase',('phase3',)),
+ ('relativePhase13','Relative phase 3 − 1','Phase','phase',('relativePhase13',)),
+ ('spinorPhase','Selected spinor phase','Phase','phase',('spinorPhases','spinorDensities')),
+ ('relativeSpinorPhase','Relative spinor phase to Z0','Phase','phase',('spinorPhases','spinorDensities')),
+ ('couplingRGB','Coupling RGB','Interactions','couplingRGB',('couplingRGB',)),
+ ('G12','G12','Interactions','signed',('G12',)),
+ ('G13','G13','Interactions','signed',('G13',)),
+ ('G23','G23','Interactions','signed',('G23',)),
+ ('Gc','Conversion NN output Gc','Interactions','signed',('Gc',)),
+ ('geneticV1','Genetic potential V1','Interactions','signed',('geneticV1',)),
+ ('geneticV3','Genetic potential V3','Interactions','signed',('geneticV3',)),
+ ('V1','Full diagonal potential V1','Interactions','signed',('V1',)),
+ ('V3','Full diagonal potential V3','Interactions','signed',('V3',)),
+ ('W','Interaction energy W','Interactions','signed',('W',)),
+ ('Treal','Effective scalar mixing Re T','Interactions','signed',('Treal',)),
+ ('Timag','Effective scalar mixing Im T','Interactions','signed',('Timag',)),
+ ('frequencyShift','Genomic frequency shift μq3','Interactions','signed',('frequencyShift',)),
+ ('transferA','Pair transfer A (1 → 2)','Conversion','signed',('transferA',)),
+ ('transferB','Pair transfer B (3 → 2)','Conversion','signed',('transferB',)),
+ ('transferC','Scalar transfer (3 → 1)','Conversion','signed',('transferC',)),
+ ('source1','Net fluid 1 source','Conversion','signed',('source1',)),
+ ('source2','Net genomic source','Conversion','signed',('source2',)),
+ ('source3','Net fluid 3 source','Conversion','signed',('source3',)),
+ ('currentRGB','Current magnitude RGB','Currents','currentRGB',('currentRGB',)),
+ ('current1','Fluid 1 current direction','Currents','current',('current1',)),
+ ('current2','Genome current direction','Currents','current',('current2',)),
+ ('current3','Fluid 3 current direction','Currents','current',('current3',)),
+ ('current1Magnitude','Fluid 1 current magnitude','Currents','magnitude',('current1Magnitude',)),
+ ('current2Magnitude','Genome current magnitude','Currents','magnitude',('current2Magnitude',)),
+ ('current3Magnitude','Fluid 3 current magnitude','Currents','magnitude',('current3Magnitude',)),
+]
+VIEW_BY_ID={v[0]:v for v in VIEWS}
+GROUPS={
+ 'raw':('fields',),'fullFields':('fields',),'densities':('densities',),
+ 'genome':('genes','rho2'),'genomes':('genes','rho2'),
+ 'phases':('phase1','phase3'),'spinorPhases':('spinorPhases','spinorDensities'),
+ 'currents':('current1','current2','current3'),
+ 'couplings':('couplings',),'transfers':('transferA','transferB','transferC'),
+ 'sources':('source1','source2','source3'),
+ 'potentials':('geneticV1','geneticV3','V1','V3','Treal','Timag','W','frequencyShift'),
+ 'alignment':('alignment','rho2'),'tailAlignment':('tailAlignment','rho2'),
+}
+# Physical datasets; some are intermediate channels useful for advanced recording.
+CHANNELS={'densities':3,'densityRGB':3,'genomeRGB':3,'W1RGB':3,'W2RGB':3,
+          'rho1':1,'rho2':1,'rho3':1,'totalDensity':1,'densityFractions':3,
+          'phase1':2,'phase3':2,'relativePhase13':2,'pairAmplitude':2,'frequencyMoment':1,
+          'couplings':4,'couplingRGB':3,'currentRGB':3,'current1':2,'current2':2,'current3':2}
+for _k in ('genomeVariation','alignment','tailAlignment','neighborOverlap','G12','G13','G23','Gc','geneticV1','geneticV3','V1','V3','W','Treal','Timag','frequencyShift','transferA','transferB','transferC','source1','source2','source3','current1Magnitude','current2Magnitude','current3Magnitude'):
+    CHANNELS[_k]=1
+BAKED={'densityRGB','genomeRGB','W1RGB','W2RGB'}
+SELECTORS={'gene','spinorDensity','spinorAmplitude','spinorPhase','relativeSpinorPhase'}
+def is_baked(key):return key in BAKED or key.startswith('rgb:')
+def baked_key(mode):return mode if mode in BAKED else 'rgb:'+mode
+
+def valid_baked(key):
+    return key in BAKED or (key.startswith('rgb:') and key[4:] in VIEW_BY_ID and key[4:] not in SELECTORS|BAKED)
+
+
+def channels(key,p):
+    g=gene_count(p)
+    if valid_baked(key):return 3
+    if key=='fields': return 2*(g+3)
+    if key=='genes': return g
+    if key in ('spinorDensities','spinorPhases'): return g+1
+    return CHANNELS[key]
+
+def dtype(key): return '|u1' if is_baked(key) else '<f4'
+
+def recipes(key,p):
+    """Ordered alternative dependencies, also used to determine availability."""
+    if key.startswith('rgb:'):
+        return [VIEW_BY_ID[key[4:]][4]] if valid_baked(key) else []
+    scalar={'rho1':('phase1',),'rho3':('phase3',),'rho2':('spinorDensities',)}
+    if key in scalar: return [('densities',),('fields',),scalar[key]]
+    if key=='densities': return [('fields',),('rho1','rho2','rho3')]
+    if key in ('phase1','phase3','spinorDensities','spinorPhases','genes'): return [('fields',)] if key!='genes' else [('fields',),('spinorDensities','spinorPhases')]
+    if key=='densityRGB' or key in ('totalDensity','densityFractions'): return [('densities',)]
+    if key in ('genomeRGB','W1RGB','W2RGB','genomeVariation'): return [('genes','rho2')]
+    if key=='relativePhase13': return [('phase1','phase3')]
+    if key=='pairAmplitude': return [('fields',),('spinorDensities','spinorPhases')]
+    if key=='frequencyMoment': return [('spinorDensities',)]
+    if key=='alignment': return [('pairAmplitude','rho2')]
+    if key=='tailAlignment': return [('pairAmplitude','spinorDensities','spinorPhases','rho2')]
+    if key=='neighborOverlap': return [('fields','rho2'),('spinorDensities','spinorPhases','rho2')]
+    if key in ('current1','current2','current3'):
+        return [('fields',),('spinorDensities','spinorPhases') if key=='current2' else ('phase1' if key=='current1' else 'phase3',)]
+    if key=='currentRGB': return [('current1Magnitude','current2Magnitude','current3Magnitude')]
+    if key in ('current1Magnitude','current2Magnitude','current3Magnitude'): return [(key[:8],),('currentRGB',)]
+    if key=='couplings':
+        base=('densities',)+(() if p.get('mode')=='fixed' else ('genes',))
+        return [('G12','G13','G23','Gc'),base+(('phase1','phase3') if gene_count(p)==34 and p.get('phaseInputScale',1)!=0 else ())]
+    if key in ('G12','G13','G23','Gc'): return [('couplings',)]+([('couplingRGB',)] if key!='Gc' else [])
+    if key=='couplingRGB': return [('G12','G13','G23')]
+    if key=='nnDerivatives':
+        base=('densities',)+(() if p.get('mode')=='fixed' else ('genes',))
+        return [base+('phase1','phase3')]
+    if key in ('Timag','Treal') and (gene_count(p)==28 or p.get('phaseInputScale',1)==0):return [('Treal',)] if key=='Timag' else [('Gc','rho2')]
+    if key in ('geneticV1','geneticV3','Treal','Timag'): return [('nnDerivatives',)]
+    if key=='V1': return [('rho1','geneticV1')]
+    if key=='V3': return [('rho3','geneticV3','frequencyMoment')]
+    if key=='W': return [('densities','G12','G13','G23','Gc','phase1','phase3','pairAmplitude','frequencyMoment')]
+    if key=='frequencyShift': return [('rho3',)]
+    if key in ('transferA','transferB'): return [('pairAmplitude','phase1' if key=='transferA' else 'phase3')]
+    if key=='transferC': return [('Treal','Timag','phase1','phase3')]
+    if key=='source1': return [('transferC','transferA'),('source2','source3')]
+    if key=='source2': return [('transferA','transferB'),('source1','source3')]
+    if key=='source3': return [('transferC','transferB'),('source1','source2')]
+    return []
+
+def available(key,stored,p,trail=()):
+    if key in stored: return True
+    if key in trail: return False
+    return any(all(available(k,stored,p,trail+(key,)) for k in deps) for deps in recipes(key,p))
+
+def mode_available(key,stored,p):
+    deps=VIEW_BY_ID[key][4]
+    return all(available(k,stored,p) for k in deps) or baked_key(key) in stored
+
+def catalog(stored,p):
+    result=[]
+    for key,label,category,kind,deps in VIEWS:
+        ok=mode_available(key,stored,p);bk=baked_key(key)
+        numeric_deps=recipes(key,p)[0] if key in BAKED else deps
+        fixed=bk in stored and not all(available(k,stored,p) for k in numeric_deps)
+        result.append(dict(id=key,label=label,category=category,renderer=kind,available=ok,baked=fixed,
+                           selector='gene' if key=='gene' else 'component' if key in SELECTORS else None))
+    return result
+
+def recording_plan(requested,p):
+    if not isinstance(requested,list) or not requested or any(not isinstance(k,str) for k in requested):
+        raise ValueError('output.visualizations must be a nonempty list of names')
+    keys=[]
+    for key in requested:
+        if key.startswith('rgb:'):
+            k=baked_key(key[4:])
+            if not valid_baked(k):raise ValueError(f'Cannot bake visualization {key}; select a numerical dataset for selectors.')
+            add=(k,)
+        elif key in GROUPS: add=GROUPS[key]
+        elif key in VIEW_BY_ID: add=VIEW_BY_ID[key][4]
+        elif key in CHANNELS or key in ('fields','genes','spinorDensities','spinorPhases'): add=(key,)
+        else: raise ValueError(f'Unknown visualization: {key}')
+        for k in add:
+            if k not in keys: keys.append(k)
+    # Store only independent data; prefer full fields over any derivatives, and
+    # retain numerical data over its baked image. Each deletion is checked against
+    # the whole original requested set, avoiding circular dependency removal.
+    if 'fields' in keys: return ['fields']
+    if 'densities' in keys:
+        keys=[k for k in keys if k!='densities']+['rho1','rho2','rho3']
+        keys=list(dict.fromkeys(keys))
+    original=tuple(keys)
+    for k in sorted(keys,key=lambda k: (not is_baked(k),-channels(k,p))):
+        reduced=set(keys)-{k}
+        if reduced and all(available(a,reduced,p) for a in original): keys.remove(k)
+    if all(k in keys for k in ('rho1','rho2','rho3')):
+        keys=[k for k in keys if k not in ('rho1','rho2','rho3')]+['densities']
+    return keys
+
+def layout(keys,p):
+    offset=0; result=[]; n=p['grid']
+    for key in keys:
+        c=channels(key,p); dt=dtype(key); size=c*n*n*np.dtype(dt).itemsize
+        d=dict(id=key,dtype=dt,shape=[c,n,n],offset=offset,bytes=size)
+        if is_baked(key):d['rendering']=dict(mode=key[4:] if key.startswith('rgb:') else key,exposure=3,tone='exponential',sensitivity=6,visibility=.08)
+        result.append(d);offset+=size
+    return result
+
+def decode_selective(payload,descriptors,p):
+    expected=layout([d['id'] for d in descriptors],p)
+    if expected!=descriptors or not descriptors or len(set(d['id'] for d in descriptors))!=len(descriptors): raise ValueError('Invalid dataset layout')
+    if len(payload)!=sum(d['bytes'] for d in descriptors): raise ValueError('Invalid frame size')
+    return {d['id']:np.frombuffer(payload,dtype=d['dtype'],count=math.prod(d['shape']),offset=d['offset']).reshape(d['shape']) for d in descriptors}
+
+def _frequency(p):
+    return [0]+[v for j in range(14) for v in (.35+.65*j/13,-(.35+.65*j/13))]+([.35,-.35,.675,-.675,1.,-1.] if gene_count(p)==34 else [])
+
+class Evaluator:
+    def __init__(self,p,stored=None,state=None,xp=np):
+        self.p=p;self.xp=xp;self.cache=dict(stored or {});self.stored=set(self.cache);self.state=state
+        self.n=p['grid'];self.g=gene_count(p);self.active=set()
+        if state is not None: self.stored.add('fields')
+    def has(self,key): return available(key,self.stored,self.p)
+    def stack(self,*a): return self.xp.stack(a)
+    def div(self,a,b):
+        x=self.xp; return x.divide(a,x.where(b!=0,b,1))* (b!=0)
+    def cfield(self,k):
+        if self.state is None:
+            a=self.cache['fields'];self.state=a[0::2]+1j*a[1::2]
+        return self.state[k]
+    def get(self,key):
+        if key in self.cache:return self.cache[key]
+        if key=='fields' and self.state is not None:
+            a=self.xp.ascontiguousarray(self.state).view(self.xp.float32).reshape(self.g+3,self.n,self.n,2).transpose(0,3,1,2).reshape(2*(self.g+3),self.n,self.n)
+            self.cache[key]=a;return a
+        if key in self.active: raise KeyError(key)
+        self.active.add(key)
+        try:
+            opts=recipes(key,self.p)
+            for deps in opts:
+                if all(available(k,self.stored,self.p,tuple(self.active)) for k in deps):
+                    # Do not expand a full state to planar channels just to compute a diagnostic.
+                    for d in deps:
+                        if d!='fields': self.get(d)
+                    a=self.compute(key,deps);self.cache[key]=a;return a
+            raise KeyError(f'Unavailable dataset {key}')
+        finally:self.active.remove(key)
+    def abs2(self,a):return a.real*a.real+a.imag*a.imag
+    def phase_complex(self,key):
+        x=self.xp;a=self.get(key);return x.sqrt(x.maximum(a[1],0))*(x.cos(a[0])+1j*x.sin(a[0]))
+    def scalar(self,k):
+        return self.cfield(0 if k==1 else -1) if 'fields' in self.stored else self.phase_complex('phase1' if k==1 else 'phase3')
+    def spinor(self):
+        if 'fields' in self.stored:return self.cfield(slice(1,-1))
+        x=self.xp;ph=self.get('spinorPhases');return x.sqrt(x.maximum(self.get('spinorDensities'),0))*(x.cos(ph)+1j*x.sin(ph))
+    def nn(self,derivatives=False):
+        x=self.xp;p=self.p;r=self.get('densities');ref=x.asarray([p['r1'],p['r2'],p['r3']],dtype=x.float32)[:,None,None];q=r/(ref+r);slope=ref/(ref+r)**2
+        g=x.asarray(p['fixed'],dtype=x.float32)[:,None,None] if p.get('mode')=='fixed' else self.get('genes');sw=p['weightGain']*math.sqrt(28/3);sb=p['biasGain']*math.sqrt(28)
+        w1=sw*g[:9].reshape(3,3,*g.shape[1:]);w2=sw*g[12:24].reshape(4,3,*g.shape[1:]);inputs=2*q-1
+        h=x.sum(w1*inputs[None],axis=1)+sb*g[9:12]; scale=p.get('phaseInputScale',0) if self.g==34 else 0
+        if scale or derivatives:
+            a=self.scalar(1);b=self.scalar(3);C=a.conj()*b;R=p.get('phaseReferenceDensity',1)+r[0]+r[2];phase=self.stack(2*C.real/R,2*C.imag/R)
+        if self.g==34:
+            wp=sw*g[28:34].reshape(3,2,*g.shape[1:]);
+            if scale:h=h+x.sum(wp*(scale*phase)[None],axis=1)
+        h=x.tanh(h);G=x.tanh(x.sum(w2*h[None],axis=1)+sb*g[24:28]);
+        if not derivatives:return G
+        lam=p['lambda'];weight=self.stack(lam*q[0],lam*q[0]*q[2],lam*q[2],2*p['etaG']*C.real)
+        delta2=weight*(1-G*G);delta1=x.sum(w2*delta2[:,None],axis=0)*(1-h*h)
+        dq=2*x.sum(w1*delta1[:,None],axis=0);dq[0]+=lam*(G[0]+q[2]*G[1]);dq[2]+=lam*(G[2]+q[0]*G[1])
+        dp=scale*x.sum(wp*delta1[:,None],axis=0) if self.g==34 else x.zeros_like(phase)
+        vp=-q[1]/R*x.sum(phase*dp,axis=0);T=p['eta0']+p['etaG']*q[1]*G[3]+q[1]/R*(dp[0]-1j*dp[1])
+        self.cache.setdefault('couplings',G)
+        return self.stack(q[1]*slope[0]*dq[0]+vp,q[1]*slope[2]*dq[2]+vp,T.real,T.imag)
+    def compute(self,k,deps):
+        x=self.xp;p=self.p;get=self.get;raw='fields' in deps
+        if k.startswith('rgb:'):return render(self,k[4:])
+        if k=='densities':
+            if raw:return self.stack(self.abs2(self.cfield(0)),x.sum(self.abs2(self.cfield(slice(1,-1))),axis=0),self.abs2(self.cfield(-1)))
+            return x.concatenate([get('rho1'),get('rho2'),get('rho3')])
+        if k in ('rho1','rho2','rho3'):
+            i=int(k[-1])-1
+            if raw:
+                if i==1:return x.sum(self.abs2(self.cfield(slice(1,-1))),axis=0)[None]
+                return (self.abs2(self.cfield(0 if i==0 else -1)))[None]
+            if deps==('densities',):return get('densities')[i:i+1]
+            return (x.sum(get('spinorDensities'),axis=0) if i==1 else get(deps[0])[1])[None]
+        if k in ('phase1','phase3'):
+            a=self.cfield(0 if k=='phase1' else -1);return self.stack(x.angle(a),self.abs2(a))
+        if k=='spinorDensities':return self.abs2(self.cfield(slice(1,-1)))
+        if k=='spinorPhases':return x.angle(self.cfield(slice(1,-1)))
+        if k=='genes':
+            z=self.spinor();n=get('rho2')[0];return self.div(2*(z[0].conj()*z[1:]).real,n)
+        if k=='densityRGB':return quantize(density_color(get('densities'),3,0,None,x),x)
+        if k=='totalDensity':return x.sum(get('densities'),axis=0,keepdims=True)
+        if k=='densityFractions':
+            r=get('densities');return self.div(r,x.sum(r,axis=0))
+        if k in ('genomeRGB','W1RGB','W2RGB'):
+            g=get('genes');n=get('rho2');v=visibility(n,.08,x)
+            if k=='genomeRGB':return quantize(genome_color(g,v,6,x),x)
+            i=0 if k=='W1RGB' else 12;return quantize((.5+.5*x.clip(3*g[i:i+3],-1,1))*v,x)
+        if k=='relativePhase13':
+            a,b=get('phase1'),get('phase3');return self.stack(b[0]-a[0],x.minimum(a[1],b[1]))
+        if k=='pairAmplitude':
+            z=self.spinor();B=x.sum(z*z,axis=0);return self.stack(B.real,B.imag)
+        if k=='frequencyMoment':return x.sum(x.asarray(_frequency(p),dtype=x.float32)[:,None,None]*get('spinorDensities'),axis=0,keepdims=True)
+        if k=='alignment':return x.clip(self.div(x.sqrt(x.sum(get('pairAmplitude')**2,axis=0)),get('rho2')),0,1)
+        if k=='tailAlignment':
+            B=get('pairAmplitude');b=B[0]+1j*B[1];z0=self.spinor()[0];n=get('rho2');return x.clip(self.div(abs(b-z0*z0),x.maximum(n-abs(z0)**2,0)),0,1)
+        if k in ('genomeVariation','neighborOverlap'):
+            a=get('genes') if k=='genomeVariation' else self.spinor();n=get('rho2')[0];acc=x.zeros_like(n);count=x.zeros_like(n)
+            for axis in (1,2):
+                for shift in (-1,1):
+                    b=x.roll(a,shift,axis=axis);nn=x.roll(n,shift,axis=axis-1);valid=(n>=VIS_THRESHOLD)&(nn>=VIS_THRESHOLD)
+                    v=x.mean((a-b)**2,axis=0) if k=='genomeVariation' else self.div(abs(x.sum(a.conj()*b,axis=0))**2,n*nn)
+                    acc+=x.where(valid,v,0);count+=valid
+            v=self.div(acc,count);v=x.sqrt(v)/(p['length']/self.n) if k=='genomeVariation' else x.clip(v,0,1)
+            return x.where(count>0,v,x.nan)[None]
+        if k in ('current1','current2','current3'):
+            i=int(k[-1]);a=self.spinor() if i==2 else self.scalar(i)[None];factor=p['d'+str(i)]*self.n/(2*p['length']);
+            return self.stack(*[factor*x.sum((a.conj()*(x.roll(a,-1,axis=ax)-x.roll(a,1,axis=ax))).imag,axis=0) for ax in (2,1)])
+        if k=='currentRGB':return x.concatenate([get('current'+str(i)+'Magnitude') for i in (1,2,3)])
+        if k in ('current1Magnitude','current2Magnitude','current3Magnitude'):
+            if deps==('currentRGB',):i=int(k[7])-1;return get('currentRGB')[i:i+1]
+            return x.sqrt(x.sum(get(deps[0])**2,axis=0,keepdims=True))
+        if k=='couplings':return x.concatenate([get(j) for j in ('G12','G13','G23','Gc')]) if deps==('G12','G13','G23','Gc') else self.nn()
+        if k in ('G12','G13','G23','Gc'):i=('G12','G13','G23','Gc').index(k);return get(deps[0])[i:i+1]
+        if k=='couplingRGB':return x.concatenate([get(j) for j in ('G12','G13','G23')])
+        if k=='nnDerivatives':return self.nn(True)
+        if k=='Timag' and deps==('Treal',):return x.zeros((1,self.n,self.n),dtype=x.float32)
+        if k=='Treal' and deps==('Gc','rho2'):
+            n=get('rho2');return p['eta0']+p['etaG']*n/(p['r2']+n)*get('Gc')
+        if k in ('geneticV1','geneticV3','Treal','Timag'):i=('geneticV1','geneticV3','Treal','Timag').index(k);return get('nnDerivatives')[i:i+1]
+        if k=='V1':r=get('rho1');return (-p['a1']+p['b1']*r)*r+get('geneticV1')
+        if k=='V3':r=get('rho3');return p['epsilon3']+p['a3']*r+get('geneticV3')+p['mu']*p['r3']/(p['r3']+r)**2*get('frequencyMoment')
+        if k=='frequencyShift':r=get('rho3');return p['mu']*r/(p['r3']+r)
+        if k=='W':
+            r=get('densities');q=r/(r+x.asarray([p['r1'],p['r2'],p['r3']],dtype=x.float32)[:,None,None]);a,b=self.scalar(1),self.scalar(3);C=2*(a.conj()*b).real;B=get('pairAmplitude');B=B[0]+1j*B[1];P=p['zetaA']*a*a+p['zetaB']*b*b
+            return q[1]*p['lambda']*(q[0]*get('G12')+q[0]*q[2]*get('G13')+q[2]*get('G23'))+(p['eta0']+p['etaG']*q[1]*get('Gc'))*C+p['mu']*q[2]*get('frequencyMoment')+(P*B.conj()).real
+        if k in ('transferA','transferB'):
+            a=self.scalar(1 if k=='transferA' else 3);B=get('pairAmplitude');return (2*p['zetaA' if k=='transferA' else 'zetaB']*(a*a*(B[0]-1j*B[1])).imag)[None]
+        if k=='transferC':return 2*((get('Treal')+1j*get('Timag'))*self.scalar(1).conj()*self.scalar(3)).imag
+        if k.startswith('source') and deps[0].startswith('source'):return -get(deps[0])-get(deps[1])
+        if k=='source1':return get('transferC')-get('transferA')
+        if k=='source2':return get('transferA')+get('transferB')
+        if k=='source3':return -get('transferC')-get('transferB')
+        raise KeyError(k)
+
+def quantize(c,x):return x.rint(x.clip(x.where(x.isfinite(c),c,0),0,1)*255).astype(x.uint8)
+def visibility(n,v,x):
+    t=x.clip(n/max(v,1e-12),0,1);return t*t*(3-2*t)
+def density_color(a,exposure,tone,mean,x):
+    if tone==2:return x.clip(.5+6*exposure*(a/x.maximum(mean,1e-8)-1),0,1)
+    return 1-x.exp(-exposure*a) if tone==0 else x.clip(exposure*a,0,1)
+def hue(a,x):
+    off=x.asarray([0,2/3,1/3],dtype=x.float32)[:,None,None];return x.clip(abs(6*x.mod(a/(2*math.pi)+off,1)-3)-1,0,1)
+def genome_color(g,vis,sensitivity,x):
+    j=x.arange(1,g.shape[0]+1,dtype=x.float32);omega=x.asarray([1.37,2.19,2.93],dtype=x.float32);w=x.cos(omega[:,None]*j[None]);pr=x.tensordot(w,g,axes=1);return (.5+.5*x.sin(sensitivity*pr+x.asarray([0,2*math.pi/3,4*math.pi/3],dtype=x.float32)[:,None,None]))*vis
+
+def render(ev,mode,exposure=3,tone=0,sensitivity=6,vis=.08,gene=0,component=0,mass=None):
+    """Return RGB8 planar pixels, shared CPU/GPU rendering. Fixed baked data are not inverted."""
+    x=ev.xp;get=ev.get;kind=VIEW_BY_ID[mode][3];p=ev.p
+    if mode not in BAKED and not all(ev.has(k) for k in VIEW_BY_ID[mode][4]) and baked_key(mode) in ev.stored:return get(baked_key(mode))
+    if mode in BAKED:
+        deps=recipes(mode,p)[0]
+        if not all(ev.has(k) for k in deps):return get(mode)
+        if mode=='densityRGB':
+            a=get('densities');mean=x.asarray(mass,dtype=x.float32)[:,None,None]/p['length']**2 if mass is not None else x.mean(a,axis=(1,2),keepdims=True);return quantize(density_color(a,exposure,tone,mean,x),x)
+        g=get('genes');v=visibility(get('rho2'),vis,x)
+        if mode=='genomeRGB':return quantize(genome_color(g,v,sensitivity,x),x)
+        i=0 if mode=='W1RGB' else 12;return quantize((.5+.5*x.clip(exposure*g[i:i+3],-1,1))*v,x)
+    if mode=='gene':a=get('genes')[gene:gene+1]
+    elif mode in ('spinorDensity','spinorAmplitude'):a=get('spinorDensities')[component:component+1]
+    elif mode in ('spinorPhase','relativeSpinorPhase'):
+        ph=get('spinorPhases');rho=get('spinorDensities');a=ev.stack(ph[component]-(ph[0] if mode=='relativeSpinorPhase' else 0),x.minimum(rho[component],rho[0]) if mode=='relativeSpinorPhase' else rho[component])
+    else:a=get(mode)
+    if kind=='density':
+        if mass is not None and mode in ('rho1','rho2','rho3','totalDensity'):
+            mean=(sum(mass) if mode=='totalDensity' else mass[int(mode[-1])-1])/p['length']**2
+        elif mass is not None and mode=='spinorDensity':mean=mass[1]/(ev.g+1)/p['length']**2
+        else:mean=x.mean(a)
+        c=density_color(a,exposure,tone,mean,x)
+    elif kind=='amplitude':c=1-x.exp(-exposure*x.sqrt(x.maximum(a,0)))
+    elif kind=='rgbFloat':c=a
+    elif kind in ('signed','signedMasked'):
+        neg=x.asarray([.18,.73,1],dtype=x.float32)[:,None,None];pos=x.asarray([1,.47,.19],dtype=x.float32)[:,None,None];c=.35+(x.where(a<0,neg,pos)-.35)*x.clip(abs(a)*exposure,0,1)
+        if kind=='signedMasked':c*=visibility(get('rho2'),vis,x)
+    elif kind in ('gray','grayMasked'):
+        c=x.where(x.isfinite(a),x.clip(a,0,1),.28)
+        if kind=='grayMasked':c*=visibility(get('rho2'),vis,x)
+    elif kind=='variation':
+        t=1-x.exp(-exposure*a);lo=x.asarray([.03,.08,.16],dtype=x.float32)[:,None,None];hi=x.asarray([1,.78,.22],dtype=x.float32)[:,None,None];c=x.where(x.isfinite(a),lo+(hi-lo)*t,.28)
+    elif kind=='phase':c=hue(a[0],x)*(1-x.exp(-exposure*x.sqrt(x.maximum(a[1],0))))
+    elif kind=='current':c=hue(x.arctan2(a[1],a[0]),x)*(1-x.exp(-exposure*x.sqrt(x.sum(a*a,axis=0))))
+    elif kind in ('currentRGB','magnitude'):c=1-x.exp(-exposure*a)
+    elif kind=='couplingRGB':c=.5+.5*x.clip(exposure*a,-1,1)
+    else:raise KeyError(kind)
+    if c.shape[0]==1:c=x.broadcast_to(c,(3,*c.shape[1:]))
+    return quantize(c,x)
+
+def pack_gpu(state,p,keys,xp):
+    """One host transfer for requested dataset bytes; mass is separate metadata."""
+    ev=Evaluator(p,state=state,xp=xp);density=ev.get('densities');parts=[]
+    for k in keys:
+        a=xp.ascontiguousarray(ev.get(k),dtype=xp.uint8 if is_baked(k) else xp.float32)
+        parts.append(a.view(xp.uint8).reshape(-1))
+    return (xp.concatenate(parts) if len(parts)>1 else parts[0]),density
+
+def check_selected_backend(state,p,keys,xp):
+    """Small startup comparison for selected CUDA diagnostics (not a speed test)."""
+    n=min(8,p['grid']);q={**p,'grid':n,'length':p['length']*n/p['grid']}
+    sample=xp.ascontiguousarray(state[:,:n,:n]);host=xp.asnumpy(sample)
+    expected,_=pack_gpu(host,q,keys,np);got,_=pack_gpu(sample,q,keys,xp)
+    ds=layout(keys,q);a=decode_selective(expected.tobytes(),ds,q);b=decode_selective(xp.asnumpy(got).tobytes(),ds,q)
+    for key in keys:
+        if is_baked(key):np.testing.assert_allclose(a[key].astype(np.int16),b[key].astype(np.int16),rtol=0,atol=2,err_msg=key)
+        else:np.testing.assert_allclose(a[key],b[key],rtol=2e-4,atol=2e-5,equal_nan=True,err_msg=key)
+    print('Selected visualization CPU/GPU startup comparison passed.',flush=True)

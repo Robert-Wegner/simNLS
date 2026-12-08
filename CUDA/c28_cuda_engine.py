@@ -6,6 +6,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
+from visualizations import VIS_FORMAT, recording_plan, layout, pack_gpu, decode_selective, check_selected_backend
 try:
     import cupy as cp
     from cupyx.scipy.fft import get_fft_plan
@@ -17,7 +18,7 @@ except ImportError:
     display = FileLink = None
 
 SOURCE_COMMIT = '57bc4057483d840d21bde38bf715519e22e7cc61'
-ENGINE_VERSION = 'c28-cuda-warp-v1'
+ENGINE_VERSION = 'c28-cuda-warp-v2-selective'
 FIELDS = ['psi1'] + [f'Z{k}' for k in range(29)] + ['psi3']
 DEFAULTS = dict(format='spinor-nls-settings-v1', architecture='c28', mode='dynamic',
     grid=256, length=128, dt=0.01, seed=420, noiseScale=8, noiseAmplitude=3,
@@ -27,7 +28,7 @@ DEFAULTS = dict(format='spinor-nls-settings-v1', architecture='c28', mode='dynam
     eta0=0.04, etaG=0.16, mu=0.8, zetaA=0.35, zetaB=0.22, midpointIterations=8)
 OUTPUT_DEFAULTS = dict(duration=20.0, snapshotInterval=1.0, blockSeconds=10.0,
     maxBlockMiB=256, compressionLevel=1, byteShuffle=True, pollSteps=16,
-    selfTest=True, cudaGraphSteps=0)
+    selfTest=True, cudaGraphSteps=0, recording='raw', visualizations=None)
 
 
 def parse_settings(settings):
@@ -94,6 +95,13 @@ def parse_settings(settings):
         raise ValueError('compressionLevel 0..9, pollSteps >= 1, cudaGraphSteps 0..64.')
     for key in ('byteShuffle','selfTest'):
         if not isinstance(o[key],bool): raise ValueError(f'output.{key} must be boolean.')
+    if o['visualizations'] is not None:
+        keys=recording_plan(o['visualizations'],p)
+        # Preserve the fast original formats for pure full-field or RGB recording.
+        o['recording']='raw' if keys==['fields'] else 'densityRGB' if keys==['densityRGB'] else 'selective'
+    elif o['recording'] not in ('raw','densityRGB'):
+        raise ValueError('output.recording must be raw or densityRGB, or supply output.visualizations.')
+    if o['recording']!='raw': o['byteShuffle']=False
     # All states are at exact integer timesteps. No fractional end step.
     for key in ('duration','snapshotInterval'):
         steps=round(o[key]/p['dt'])
@@ -372,6 +380,28 @@ def cuda_source(p):
     return defines+CUDA_SOURCE
 
 
+RGB_SOURCE = r"""
+extern "C" __global__ void density_rgb(const float2* state, unsigned char* rgb,
+                                      float* density, int M) {
+    int i=blockDim.x*blockIdx.x+threadIdx.x;
+    if(i>=M) return;
+    float r[3]={0.f,0.f,0.f};
+    #pragma unroll
+    for(int k=0;k<31;k++) {
+        float2 z=state[k*M+i];
+        float a=z.x*z.x+z.y*z.y;
+        int family=k==0?0:(k==30?2:1);
+        r[family]+=a;
+    }
+    #pragma unroll
+    for(int j=0;j<3;j++) {
+        density[j*M+i]=r[j];
+        float c=-expm1f(-3.f*r[j]);
+        rgb[3*i+j]=(unsigned char)__float2uint_rn(255.f*fminf(1.f,fmaxf(0.f,c)));
+    }
+}
+"""
+
 class C28GPU:
     def __init__(self,p,o):
         if cp is None: raise RuntimeError('CuPy is not available. Run the installation cell first.')
@@ -491,6 +521,34 @@ class C28GPU:
     def snapshot(self):
         return cp.asnumpy(self.state,stream=self.stream)
 
+    def recorded_frame(self):
+        if self.o['recording']=='selective':
+            with self.stream:
+                if not hasattr(self,'recording_keys'):
+                    self.recording_keys=recording_plan(self.o['visualizations'],self.p)
+                    if self.o['selfTest']:check_selected_backend(self.state,self.p,self.recording_keys,cp)
+                payload,density=pack_gpu(self.state,self.p,self.recording_keys,cp)
+                mass=cp.asnumpy(density.sum(axis=(1,2),dtype=cp.float64),stream=self.stream)*(self.p['length']/self.N)**2
+                if not np.isfinite(mass).all(): raise FloatingPointError('Nonfinite density. Reduce dt.')
+                return cp.asnumpy(payload,stream=self.stream),mass.tolist()
+        if self.o['recording']=='raw':
+            frame=self.snapshot()
+            if not np.isfinite(frame).all():
+                raise FloatingPointError('Nonfinite state. Reduce dt.')
+            return frame, None
+        with self.stream:
+            if not hasattr(self,'rgb_kernel'):
+                self.rgb_kernel=cp.RawKernel(RGB_SOURCE,'density_rgb')
+                self.rgb=cp.empty((self.N,self.N,3),dtype=cp.uint8)
+                self.density=cp.empty((3,self.M),dtype=cp.float32)
+            self.rgb_kernel(((self.M+255)//256,),(256,),
+                            (self.state,self.rgb,self.density,np.int32(self.M)))
+            sums=self.density.sum(axis=1,dtype=cp.float64)
+            mass=cp.asnumpy(sums,stream=self.stream)*(self.p['length']/self.N)**2
+            if not np.isfinite(mass).all():
+                raise FloatingPointError('Nonfinite density. Reduce dt.')
+            return cp.asnumpy(self.rgb,stream=self.stream), mass.tolist()
+
 
 # --- Lossless, independently readable data blocks. ---
 def masses(frame,length):
@@ -504,6 +562,7 @@ def write_block(directory,run_id,index,frames,p,o,initial_mass):
     """Only CPU work. Each ZIP member is a full raw complex64 field state."""
     path=directory/f'block_{index:06d}.zip'; partial=path.with_suffix('.zip.part')
     level=o['compressionLevel']; compressed=level>0
+    rgb=o['recording']=='densityRGB'; selective=o['recording']=='selective'
     manifest=dict(format='simnls-c28-raw-block-v1',engine=ENGINE_VERSION,
         source_commit=SOURCE_COMMIT,run_id=run_id,block_index=index,
         settings=p,output=o,fields=FIELDS,grid=p['grid'],length=p['length'],dt=p['dt'],
@@ -513,18 +572,34 @@ def write_block(directory,run_id,index,frames,p,o,initial_mass):
         encoding='f32-byte-shuffle-4' if o['byteShuffle'] else 'raw-f32',
         compression='ZIP_DEFLATE' if compressed else 'ZIP_STORED',
         initial_total_mass=initial_mass,frames=[])
+    if rgb:
+        manifest.update(format='simnls-c28-density-rgb-block-v1',
+            fields=['rho1_rgb','rho2_rgb','rho3_rgb'], dtype='|u1',
+            shape=[p['grid'],p['grid'],3], axes=['y','x','rgb'],
+            encoding='rgb8', rendering=dict(mode='densityRGB',tone='exponential',exposure=3))
+        manifest.pop('complex_order')
+    if selective:
+        datasets=layout(recording_plan(o['visualizations'],p),p)
+        manifest.update(format=VIS_FORMAT,encoding='datasets-v1',datasets=datasets,
+                        fields=[d['id'] for d in datasets],dtype='|u1',
+                        shape=[sum(d['bytes'] for d in datasets)],axes=['byte'])
+        manifest.pop('complex_order',None)
     try:
         with zipfile.ZipFile(partial,'w',compression=zipfile.ZIP_DEFLATED if compressed else zipfile.ZIP_STORED,
                              compresslevel=level if compressed else None,allowZip64=True) as archive:
-            for step,elapsed,frame in frames:
+            for step,elapsed,frame,m in frames:
                 name=f'frame_{step:012d}.bin'
                 # Explicit little-endian. Shuffle groups equal-significance
                 # bytes together before DEFLATE (strictly reversible).
-                raw=np.ascontiguousarray(frame,dtype='<c8').view(np.uint8).reshape(-1,4)
-                payload=np.ascontiguousarray(raw.T) if o['byteShuffle'] else raw
+                if rgb or selective:
+                    payload=np.ascontiguousarray(frame,dtype=np.uint8)
+                else:
+                    raw=np.ascontiguousarray(frame,dtype='<c8').view(np.uint8).reshape(-1,4)
+                    payload=np.ascontiguousarray(raw.T) if o['byteShuffle'] else raw
                 with archive.open(name,'w',force_zip64=payload.nbytes>=2**31) as f:
                     f.write(memoryview(payload).cast('B'))
-                m=masses(frame,p['length']); total=sum(m)
+                if m is None: m=masses(frame,p['length'])
+                total=sum(m)
                 manifest['frames'].append(dict(file=name,step=step,time=step*p['dt'],
                     wall_seconds=elapsed,raw_bytes=frame.nbytes,mass=m,total_mass=total,
                     relative_mass_drift=(total-initial_mass)/initial_mass if initial_mass else None))
@@ -533,7 +608,7 @@ def write_block(directory,run_id,index,frames,p,o,initial_mass):
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
-    return path,manifest,path.stat().st_size,sum(f.nbytes for _,_,f in frames)
+    return path,manifest,path.stat().st_size,sum(f.nbytes for _,_,f,_ in frames)
 
 
 class BlockWriter:
@@ -573,10 +648,14 @@ def read_frame(block,index=-1):
     """Small reference decoder for later viewers; no CuPy required."""
     with zipfile.ZipFile(block) as archive:
         m=json.loads(archive.read('manifest.json')); f=m['frames'][index]
-        if m['format']!='simnls-c28-raw-block-v1': raise ValueError('Unknown block format.')
+        if m['format'] not in (VIS_FORMAT,'simnls-c28-raw-block-v1','simnls-c28-density-rgb-block-v1'): raise ValueError('Unknown block format.')
         raw=archive.read(f['file'])
         if len(raw)!=f['raw_bytes']: raise ValueError('Unexpected frame byte length.')
-        if m['encoding']=='f32-byte-shuffle-4':
+        if m['encoding']=='datasets-v1':
+            data=decode_selective(raw,m['datasets'],m['settings'])
+        elif m['encoding']=='rgb8':
+            data=np.frombuffer(raw,dtype=np.uint8).reshape(m['shape']).copy()
+        elif m['encoding']=='f32-byte-shuffle-4':
             raw=np.frombuffer(raw,np.uint8).reshape(4,-1).T.copy()
             data=raw.reshape(-1).view('<c8').reshape(m['shape'][:-1])
         elif m['encoding']=='raw-f32':
@@ -592,20 +671,25 @@ def run_c28(settings):
     name=props['name']; name=name.decode() if isinstance(name,bytes) else name
     print(f'GPU: {name}; CuPy {cp.__version__}; grid {p["grid"]}²; 31 complex64 fields',flush=True)
     total_steps=round(o['duration']/p['dt']); frame_steps=round(o['snapshotInterval']/p['dt'])
-    frame_bytes=31*p['grid']**2*8; frames_total=1+math.ceil(total_steps/frame_steps)
+    frame_bytes=(3 if o['recording']=='densityRGB' else 31*8)*p['grid']**2
+    if o['recording']=='selective':
+        descriptors=layout(recording_plan(o['visualizations'],p),p)
+        frame_bytes=sum(d['bytes'] for d in descriptors)
+        print('Stored datasets: '+', '.join(d['id'] for d in descriptors),flush=True)
+    frames_total=1+math.ceil(total_steps/frame_steps)
+    print(f'Recording: {o["recording"]}',flush=True)
     print(f'{total_steps:,} steps, {frames_total:,} frames, {frame_bytes/2**20:.2f} MiB/frame, '
           f'{frames_total*frame_bytes/2**30:.2f} GiB total before compression.',flush=True)
     print('Initializing seeded state, compiling CUDA, and creating batched cuFFT plan...',flush=True)
     sim=C28GPU(p,o)
-    first=sim.snapshot()
-    if not np.isfinite(first).all(): raise FloatingPointError('Nonfinite initial state.')
-    initial_mass=sum(masses(first,p['length']))
+    first,first_mass=sim.recorded_frame()
+    initial_mass=sum(masses(first,p['length']) if first_mass is None else first_mass)
     run_id=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'_'+uuid.uuid4().hex[:8]
     directory=Path('c28_runs')/run_id; directory.mkdir(parents=True,exist_ok=False)
     (directory/'settings.json').write_text(json.dumps({**p,'output':o},indent=2),encoding='utf-8')
     writer=BlockWriter(directory,run_id,p,o,initial_mass)
     start=time.monotonic(); last_flush=start; step=0; last_valid_step=0
-    frames=[(0,0.0,first)]; del first
+    frames=[(0,0.0,first,first_mass)]; del first
     limit=int(o['maxBlockMiB']*2**20)
     max_frames=max(1,limit//frame_bytes)
     def flush():
@@ -623,10 +707,8 @@ def run_c28(settings):
             n=min(frame_steps,total_steps-step)
             sim.advance(n,poll)
             step+=n
-            frame=sim.snapshot()
-            if not np.isfinite(frame).all():
-                raise FloatingPointError(f'Nonfinite state at step {step}. Last valid frames will be retained. Reduce dt.')
-            frames.append((step,time.monotonic()-start,frame)); last_valid_step=step; del frame
+            frame,frame_mass=sim.recorded_frame()
+            frames.append((step,time.monotonic()-start,frame,frame_mass)); last_valid_step=step; del frame
             if len(frames)>=max_frames: flush()
             else: poll()
     except KeyboardInterrupt:
