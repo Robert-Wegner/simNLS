@@ -38,6 +38,8 @@ This records four independent RGB8 images. The original notebook defaults are re
 | `rho1`, `rho2`, `rho3` | 1 MiB each | Individual numerical density |
 | `genomeRGB` | 0.75 MiB | Fixed all-gene projection color (not unique genetic identity) |
 | `W1RGB`, `W2RGB` | 0.75 MiB each | Fixed first-row weight color (three decoded genes) |
+| `hiddenRGB` | 0.75 MiB | Fixed RGB of three hidden neuron activations |
+| `hiddenActivations` | 3 MiB | Three numerical post-tanh hidden activations; enables hiddenRGB and point inspection |
 | `genome` (or `genomes`) | 29 MiB C28 / 35 MiB C34 | All decoded real genes plus genomic density; genomeRGB, W1/W2, gene selector, spatial variation |
 | `phases` | 4 MiB | Fluid 1/3 phase and density; relative phase, scalar-fluid currents, both scalar densities |
 | `phase1`, `phase3` | 2 MiB each | One phase and its density, for hue and brightness |
@@ -50,7 +52,7 @@ This records four independent RGB8 images. The original notebook defaults are re
 | `potentials` | 8 MiB or less | Genetic and full diagonal potentials, effective complex mixing, W, frequency shift |
 | `rgb:<mode>` | 0.75 MiB | Fixed rendered RGB8 of any non-selector mode, e.g. `rgb:phase1`, `rgb:currentRGB`, `rgb:source2` |
 
-Sizes of combinations can be less than the sum: the planner removes datasets that can be reconstructed from other requested data. For example `densities` + `densityRGB` retains only densities. `densities` + `genome` + `phases` keeps decoded genes, rho2, and the two phase/density pairs (39 MiB C34, 33 MiB C28). `fullFields` takes precedence over all derivatives. `rgb:` images are discarded when their numerical data are already selected; this avoids redundant computation and storage. `rgb:gene` and the selected-component modes cannot be baked because they have an adjustable selector; use the numerical dataset instead. `rgb:densityRGB`, `rgb:genomeRGB`, `rgb:W1RGB`, `rgb:W2RGB` are aliases for the already baked names.
+Sizes of combinations can be less than the sum: the planner removes datasets that can be reconstructed from other requested data. For example `densities` + `densityRGB` retains only densities. `densities` + `genome` + `phases` keeps decoded genes, rho2, and the two phase/density pairs (39 MiB C34, 33 MiB C28). `fullFields` takes precedence over all derivatives. `rgb:` images are discarded when their numerical data are already selected; this avoids redundant computation and storage. `rgb:gene` and the selected-component modes cannot be baked because they have an adjustable selector; use the numerical dataset instead. `rgb:densityRGB`, `rgb:genomeRGB`, `rgb:W1RGB`, `rgb:W2RGB`, `rgb:hiddenRGB` are aliases for the already baked names.
 
 ## All public visualization IDs
 
@@ -71,6 +73,7 @@ Every name in this table is accepted in the list. Unless marked RGB8 or selector
 | Phase | `phase1`, `phase3` | Angle in radians and density (2 channels each) |
 | Phase | `relativePhase13` | S3 − S1 and min(rho1,rho3) |
 | Phase | `spinorPhase`, `relativeSpinorPhase` | Selector; all spinor phases and densities, relative to Z0 |
+| Interactions | `hiddenRGB` | RGB8; R/G/B = (1+h1,1+h2,1+h3)/2, h = post-tanh hidden activations |
 | Interactions | `couplingRGB` | Three numeric outputs G12, G13, G23; `rgb:couplingRGB` is the 8-bit image |
 | Interactions | `G12`, `G13`, `G23`, `Gc` | One NN output each |
 | Interactions | `geneticV1`, `geneticV3` | NN-derived real diagonal potentials, including C34 phase diagonal term |
@@ -90,6 +93,7 @@ Advanced numerical dataset IDs also accepted: `genes` (all decoded genes alone; 
 
 - Density RGB exponential tone: `round(255 * clamp(1 - exp(-exposure*rho),0,1))`. Fixed exposure 3. Adjustable numerical tones also include linear and relative-to-mean, preserving the old renderer's formulas.
 - The genome projection is `0.5 + 0.5*sin(sensitivity * sum(theta[k]*cos((k+1)*omega)) + phaseOffset)`, multiplied by `smoothstep(0,visibility,rho2)`; omega = (1.37,2.19,2.93), phase offsets = (0,2π/3,4π/3). All 34 genes included for C34. W1/W2 RGB instead color the first three weights of the corresponding row: `0.5 + 0.5*clip(exposure*theta,-1,1)` with the same visibility mask.
+- Hidden RGB is `round(255 * clamp(0.5 + 0.5*h,0,1))`, using the actual post-tanh hidden activations of the local network (including C34 phase inputs). No exposure, density mask, or color sensitivity is applied. Zero is neutral gray; in dynamic mode at exactly zero genomic density the decoder returns zero genes and h=0. Numerical `hiddenActivations` retains all three float32 values. The dependency planner removes a redundant hiddenRGB image if numerical activations or all their required inputs are retained. The viewer can derive this mode from full fields in old C28/C34 recordings too.
 - Phases use hue with the amplitude `sqrt(rho)` controlling brightness. Numerical phase data contain angles/densities, not exact complex amplitudes. Reconstructing complex numbers from these has floating-point rounding; only full fields preserve the exact state.
 - Currents: periodic centered differences of complex fields, `d_i Im(conj(psi_i) grad psi_i)`, summing over all spinor components for fluid 2. They are NOT spectral derivative currents. Reconstructing from stored phases/densities has rounding error.
 - Neighbor statistics use a fixed genomic density validity threshold of 0.08 on both endpoints. Undefined neighborhoods are stored as NaN and rendered gray. This replaces the old adjustable validity threshold, so the value has a consistent meaning across storage and playback. Genome visibility remains adjustable for gene/projection/alignment coloring when underlying numeric data are available.
@@ -103,4 +107,4 @@ The viewer receives a mode availability catalog from the local server. It comput
 
 ## Validation and limitations
 
-Run `python test_visualizations.py` from CUDA/ with NumPy. CPU tests cover all 47 modes on both C28 and C34, each individual selection (including fixed RGB aliases), dependency pruning, selected-data round trips, reconstruction within two RGB levels, scalar Hamiltonian RHS and source signs against existing engine CPU references, raw/shuffled/raw/RGB/mixed ZIPs, extracted duplicates, and point inspector. HTTP endpoints were also exercised successfully on synthetic fixtures. Notebook Python and JavaScript syntax checked. Actual CUDA execution was not available during authoring; the new selective path compares a tiny GPU sample against CPU results on startup when `selfTest` is enabled. Browser interactive playback could not be exercised due to the author's browser policy blocking localhost; it needs a smoke test on your machine. No measured CUDA or viewer throughput claims. Keep old copies until confirmed.
+Run `python test_visualizations.py` from CUDA/ with NumPy. CPU tests cover all 48 modes on both C28 and C34, each individual selection (including fixed RGB aliases), dependency pruning, selected-data round trips, reconstruction within two RGB levels, scalar Hamiltonian RHS and source signs against existing engine CPU references, raw/shuffled/raw/RGB/mixed ZIPs, extracted duplicates, and point inspector. HTTP endpoints were also exercised successfully on synthetic fixtures. Notebook Python and JavaScript syntax checked. Actual CUDA execution was not available during authoring; the new selective path compares a tiny GPU sample against CPU results on startup when `selfTest` is enabled. Browser interactive playback could not be exercised due to the author's browser policy blocking localhost; it needs a smoke test on your machine. No measured CUDA or viewer throughput claims. Keep old copies until confirmed.

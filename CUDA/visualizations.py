@@ -43,6 +43,7 @@ VIEWS = [
  ('relativePhase13','Relative phase 3 − 1','Phase','phase',('relativePhase13',)),
  ('spinorPhase','Selected spinor phase','Phase','phase',('spinorPhases','spinorDensities')),
  ('relativeSpinorPhase','Relative spinor phase to Z0','Phase','phase',('spinorPhases','spinorDensities')),
+ ('hiddenRGB','Hidden neuron activations RGB','Interactions','hiddenRGB',('hiddenRGB',)),
  ('couplingRGB','Coupling RGB','Interactions','couplingRGB',('couplingRGB',)),
  ('G12','G12','Interactions','signed',('G12',)),
  ('G13','G13','Interactions','signed',('G13',)),
@@ -76,6 +77,7 @@ GROUPS={
  'genome':('genes','rho2'),'genomes':('genes','rho2'),
  'phases':('phase1','phase3'),'spinorPhases':('spinorPhases','spinorDensities'),
  'currents':('current1','current2','current3'),
+ 'hiddenActivations':('hiddenActivations',),
  'couplings':('couplings',),'transfers':('transferA','transferB','transferC'),
  'sources':('source1','source2','source3'),
  'potentials':('geneticV1','geneticV3','V1','V3','Treal','Timag','W','frequencyShift'),
@@ -85,10 +87,10 @@ GROUPS={
 CHANNELS={'densities':3,'densityRGB':3,'genomeRGB':3,'W1RGB':3,'W2RGB':3,
           'rho1':1,'rho2':1,'rho3':1,'totalDensity':1,'densityFractions':3,
           'phase1':2,'phase3':2,'relativePhase13':2,'pairAmplitude':2,'frequencyMoment':1,
-          'couplings':4,'couplingRGB':3,'currentRGB':3,'current1':2,'current2':2,'current3':2}
+          'hiddenActivations':3,'hiddenRGB':3,'couplings':4,'couplingRGB':3,'currentRGB':3,'current1':2,'current2':2,'current3':2}
 for _k in ('genomeVariation','alignment','tailAlignment','neighborOverlap','G12','G13','G23','Gc','geneticV1','geneticV3','V1','V3','W','Treal','Timag','frequencyShift','transferA','transferB','transferC','source1','source2','source3','current1Magnitude','current2Magnitude','current3Magnitude'):
     CHANNELS[_k]=1
-BAKED={'densityRGB','genomeRGB','W1RGB','W2RGB'}
+BAKED={'densityRGB','genomeRGB','W1RGB','W2RGB','hiddenRGB'}
 SELECTORS={'gene','spinorDensity','spinorAmplitude','spinorPhase','relativeSpinorPhase'}
 def is_baked(key):return key in BAKED or key.startswith('rgb:')
 def baked_key(mode):return mode if mode in BAKED else 'rgb:'+mode
@@ -127,9 +129,11 @@ def recipes(key,p):
         return [('fields',),('spinorDensities','spinorPhases') if key=='current2' else ('phase1' if key=='current1' else 'phase3',)]
     if key=='currentRGB': return [('current1Magnitude','current2Magnitude','current3Magnitude')]
     if key in ('current1Magnitude','current2Magnitude','current3Magnitude'): return [(key[:8],),('currentRGB',)]
-    if key=='couplings':
+    if key=='hiddenRGB': return [('hiddenActivations',)]
+    if key in ('hiddenActivations','couplings'):
         base=('densities',)+(() if p.get('mode')=='fixed' else ('genes',))
-        return [('G12','G13','G23','Gc'),base+(('phase1','phase3') if gene_count(p)==34 and p.get('phaseInputScale',1)!=0 else ())]
+        nn_inputs=base+(('phase1','phase3') if gene_count(p)==34 and p.get('phaseInputScale',1)!=0 else ())
+        return [nn_inputs] if key=='hiddenActivations' else [('G12','G13','G23','Gc'),nn_inputs]
     if key in ('G12','G13','G23','Gc'): return [('couplings',)]+([('couplingRGB',)] if key!='Gc' else [])
     if key=='couplingRGB': return [('G12','G13','G23')]
     if key=='nnDerivatives':
@@ -202,7 +206,8 @@ def layout(keys,p):
     for key in keys:
         c=channels(key,p); dt=dtype(key); size=c*n*n*np.dtype(dt).itemsize
         d=dict(id=key,dtype=dt,shape=[c,n,n],offset=offset,bytes=size)
-        if is_baked(key):d['rendering']=dict(mode=key[4:] if key.startswith('rgb:') else key,exposure=3,tone='exponential',sensitivity=6,visibility=.08)
+        if key=='hiddenRGB':d['rendering']=dict(mode='hiddenRGB',mapping='half-plus-half-activation',channels=['h1','h2','h3'])
+        elif is_baked(key):d['rendering']=dict(mode=key[4:] if key.startswith('rgb:') else key,exposure=3,tone='exponential',sensitivity=6,visibility=.08)
         result.append(d);offset+=size
     return result
 
@@ -253,17 +258,20 @@ class Evaluator:
     def spinor(self):
         if 'fields' in self.stored:return self.cfield(slice(1,-1))
         x=self.xp;ph=self.get('spinorPhases');return x.sqrt(x.maximum(self.get('spinorDensities'),0))*(x.cos(ph)+1j*x.sin(ph))
-    def nn(self,derivatives=False):
+    def nn(self,derivatives=False,hidden_only=False):
         x=self.xp;p=self.p;r=self.get('densities');ref=x.asarray([p['r1'],p['r2'],p['r3']],dtype=x.float32)[:,None,None];q=r/(ref+r);slope=ref/(ref+r)**2
         g=x.asarray(p['fixed'],dtype=x.float32)[:,None,None] if p.get('mode')=='fixed' else self.get('genes');sw=p['weightGain']*math.sqrt(28/3);sb=p['biasGain']*math.sqrt(28)
-        w1=sw*g[:9].reshape(3,3,*g.shape[1:]);w2=sw*g[12:24].reshape(4,3,*g.shape[1:]);inputs=2*q-1
+        w1=sw*g[:9].reshape(3,3,*g.shape[1:]);inputs=2*q-1
         h=x.sum(w1*inputs[None],axis=1)+sb*g[9:12]; scale=p.get('phaseInputScale',0) if self.g==34 else 0
         if scale or derivatives:
             a=self.scalar(1);b=self.scalar(3);C=a.conj()*b;R=p.get('phaseReferenceDensity',1)+r[0]+r[2];phase=self.stack(2*C.real/R,2*C.imag/R)
         if self.g==34:
             wp=sw*g[28:34].reshape(3,2,*g.shape[1:]);
             if scale:h=h+x.sum(wp*(scale*phase)[None],axis=1)
-        h=x.tanh(h);G=x.tanh(x.sum(w2*h[None],axis=1)+sb*g[24:28]);
+        h=x.tanh(h)
+        self.cache.setdefault('hiddenActivations',h)
+        if hidden_only:return h
+        w2=sw*g[12:24].reshape(4,3,*g.shape[1:]);G=x.tanh(x.sum(w2*h[None],axis=1)+sb*g[24:28]);
         if not derivatives:return G
         lam=p['lambda'];weight=self.stack(lam*q[0],lam*q[0]*q[2],lam*q[2],2*p['etaG']*C.real)
         delta2=weight*(1-G*G);delta1=x.sum(w2*delta2[:,None],axis=0)*(1-h*h)
@@ -292,6 +300,8 @@ class Evaluator:
         if k=='genes':
             z=self.spinor();n=get('rho2')[0];return self.div(2*(z[0].conj()*z[1:]).real,n)
         if k=='densityRGB':return quantize(density_color(get('densities'),3,0,None,x),x)
+        if k=='hiddenActivations':return self.nn(hidden_only=True)
+        if k=='hiddenRGB':return hidden_color(get('hiddenActivations'),x)
         if k=='totalDensity':return x.sum(get('densities'),axis=0,keepdims=True)
         if k=='densityFractions':
             r=get('densities');return self.div(r,x.sum(r,axis=0))
@@ -347,6 +357,7 @@ class Evaluator:
         raise KeyError(k)
 
 def quantize(c,x):return x.rint(x.clip(x.where(x.isfinite(c),c,0),0,1)*255).astype(x.uint8)
+def hidden_color(h,x):return quantize(.5+.5*h,x)
 def visibility(n,v,x):
     t=x.clip(n/max(v,1e-12),0,1);return t*t*(3-2*t)
 def density_color(a,exposure,tone,mean,x):
@@ -364,6 +375,7 @@ def render(ev,mode,exposure=3,tone=0,sensitivity=6,vis=.08,gene=0,component=0,ma
     if mode in BAKED:
         deps=recipes(mode,p)[0]
         if not all(ev.has(k) for k in deps):return get(mode)
+        if mode=='hiddenRGB':return hidden_color(get('hiddenActivations'),x)
         if mode=='densityRGB':
             a=get('densities');mean=x.asarray(mass,dtype=x.float32)[:,None,None]/p['length']**2 if mass is not None else x.mean(a,axis=(1,2),keepdims=True);return quantize(density_color(a,exposure,tone,mean,x),x)
         g=get('genes');v=visibility(get('rho2'),vis,x)

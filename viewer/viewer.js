@@ -62,12 +62,13 @@ async function rescan(){pause();$('refresh').disabled=true;try{const old=run?.ru
 function modeUI(){
   const m=currentMode(),kind=m?.renderer;const fixed=!!m?.baked;
   $('mode').disabled=!m;$('geneRow').hidden=m?.selector!=='gene';$('componentRow').hidden=m?.selector!=='component';
-  $('exposure').disabled=!m||fixed||['gray','grayMasked','rgbFloat','genomeRGB'].includes(kind);
+  $('exposure').disabled=!m||fixed||['gray','grayMasked','rgbFloat','genomeRGB','hiddenRGB'].includes(kind);
   $('tone').disabled=!m||fixed||!['density','densityRGB'].includes(kind);
   $('sensitivity').disabled=!m||fixed||kind!=='genomeRGB';
   $('visibility').disabled=!m||fixed||!['genomeRGB','geneRGB','signedMasked','grayMasked'].includes(kind);
-  $('exposureValue').value=fixed?(kind==='genomeRGB'?'—':'3.00'):(10**Number($('exposure').value)).toFixed(2);$('sensitivityValue').value=fixed&&kind==='genomeRGB'?'6.0':Number($('sensitivity').value).toFixed(1);
+  $('exposureValue').value=kind==='hiddenRGB'?'—':fixed?(kind==='genomeRGB'?'—':'3.00'):(10**Number($('exposure').value)).toFixed(2);$('sensitivityValue').value=fixed&&kind==='genomeRGB'?'6.0':Number($('sensitivity').value).toFixed(1);
   const l=$('legend');if(!m){l.textContent='Select a run.';return}
+  if(kind==='hiddenRGB'){l.textContent=(fixed?'Recorded RGB · ':'')+'R = h1 · G = h2 · B = h3 · −1 black, 0 mid-gray, +1 full channel';return}
   if(fixed){l.textContent=kind==='densityRGB'?'Recorded density RGB · fixed exponential exposure 3':kind==='genomeRGB'?'Recorded genome projection · fixed sensitivity 6, visibility 0.08':kind==='geneRGB'?'Recorded gene RGB · fixed exposure 3, visibility 0.08':'Recorded RGB · fixed rendering settings';return}
   if(['densityRGB','currentRGB','couplingRGB','rgbFloat'].includes(kind)){const names=kind==='couplingRGB'?['G12','G13','G23']:['Fluid 1','Genome','Fluid 3'];l.replaceChildren(...names.flatMap((s,k)=>{let b=document.createElement('span');b.className='swatch';b.style.background=['#f44','#4d4','#48f'][k];return [b,document.createTextNode(s)]}))}
   else if(kind==='signed'||kind==='signedMasked')l.innerHTML='<span class="swatch" style="background:#2ebaff"></span>Negative <span class="swatch" style="background:#595959"></span>Zero <span class="swatch" style="background:#ff7830"></span>Positive';
