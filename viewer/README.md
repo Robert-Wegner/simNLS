@@ -1,4 +1,4 @@
-# simNLS recording viewer (C28 / C34)
+# simNLS recording viewer (C28 / C34 / C36)
 
 The viewer supports legacy raw/shuffled raw and fixed DensityRGB recordings, plus the new selective visualization format. It reads ZIP archives or individual extracted block folders under `viewer/data/`; no extraction is needed. Duplicate copies of a frame are deduplicated by run ID and timestep. It never writes to the data folder except to create it if missing.
 
@@ -19,3 +19,10 @@ Use Rescan blocks and select a run. The mode menu indicates unavailable modes an
 Hidden neuron activations RGB (`hiddenRGB`) uses a fixed signed-to-color mapping for the three post-tanh activations. It is available for stored RGB, stored numerical `hiddenActivations`, or sufficient network input data (including old full-field archives). Point inspection shows numerical activations when derivable; RGB alone supplies only color bytes.
 
 See `../CUDA/VISUALIZATIONS.md` for the complete recording settings, storage estimates, file format, mathematical definitions and validation limitations. Existing `viewer/data/` is not part of this update and must not be overwritten. Keep it gitignored.
+
+## C36
+The new CUDA C36 (canonical conversion) is distinct from the older browser transport model. Its raw archives contain 39 complex fields, and `couplings` contains six channels: G12, G13, G23, C12, C13, C23. New views include conversionRGB, individual C12/C13/C23, collectivePhase, referenceFraction and conjugateMagnitude. The old frequency shift and Gc are unavailable for C36. `referenceFraction` measures |Z0|²/n; a dark region at substantial genomic density warns of the experimental decoder singularity.
+
+## C36-P
+
+C36-P (`c36p`) is the reference-free population-encoded variant. The new viewer recognizes its raw, selective and RGB archives without modifying existing runs. `phaseCoherence` shows |Q|/sqrt(n), `populationConcentration` shows normalized population purity, and `collectivePhase` shows arg Q. ConversionRGB and net sources use the new amplitude Q. Canonical C36 files retain their previous definitions. See `../CUDA/C36P_README.md` for the model and limitations.

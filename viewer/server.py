@@ -17,7 +17,7 @@ except ImportError as e:
 
 FORMAT='simnls-c28-raw-block-v1'
 RGB_FORMAT='simnls-c28-density-rgb-block-v1'
-RAW_FORMATS={FORMAT,'simnls-c34-raw-block-v1'}
+RAW_FORMATS={FORMAT,'simnls-c34-raw-block-v1','simnls-c36-raw-block-v1','simnls-c36p-raw-block-v1'}
 
 def validate_manifest(m):
     n=m['grid']; p=m['settings']; fmt=m['format']; enc=m['encoding']
@@ -105,7 +105,7 @@ def inspect_point(ev,x,y,mode,gene,component):
         try:return [float(v) if np.isfinite(v) else None for v in loc.get(k).reshape(-1)]
         except (KeyError,ValueError):return None
     vals={}
-    for k in ('rho1','rho2','rho3','totalDensity','phase1','phase3','relativePhase13','hiddenActivations','G12','G13','G23','Gc','Treal','Timag','V1','V3','W','transferA','transferB','transferC','source1','source2','source3','alignment','tailAlignment'):
+    for k in ('rho1','rho2','rho3','totalDensity','phase1','phase3','relativePhase13','hiddenActivations','G12','G13','G23','Gc','C12','C13','C23','referenceFraction','phaseCoherence','populationConcentration','collectivePhase','conjugateMagnitude','Treal','Timag','V1','V3','W','transferA','transferB','transferC','source1','source2','source3','alignment','tailAlignment'):
         v=values(k)
         if v is not None:vals[k]=v
     for k in ('current1','current2','current3','genomeVariation','neighborOverlap'):
