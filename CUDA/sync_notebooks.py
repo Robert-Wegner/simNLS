@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
-for arch in ('c28','c34'):
+for arch in ('c28','c34','c36','c36p'):
     nb=HERE/f'{arch.upper()}_CUDA_runner.ipynb';j=json.loads(nb.read_text(encoding='utf-8'))
     engine=(HERE/f'{arch}_cuda_engine.py').read_text(encoding='utf-8')
     engine='\n'.join(line for line in engine.split('\n') if not line.startswith('from visualizations import '))

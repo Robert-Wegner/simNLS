@@ -10,12 +10,13 @@ VIS_VERSION = 1
 VIS_THRESHOLD = .08  # fixed neighbor validity threshold, not a render slider
 
 def gene_count(p):
-    if p['architecture'] not in ('c28','c34'): raise ValueError('Unsupported architecture')
-    return int(p['architecture'][1:])
+    if p['architecture'] not in ('c28','c34','c36','c36p'): raise ValueError('Unsupported architecture')
+    return 36 if p['architecture']=='c36p' else int(p['architecture'][1:])
 
 def field_names(p): return ['psi1']+[f'Z{i}' for i in range(gene_count(p)+1)]+['psi3']
 
 def gene_names(p):
+    if gene_count(p)==36: return [f'W1[{i},{j}]' for i in range(3) for j in range(3)]+[f'b1[{i}]' for i in range(3)]+[f'W2[{i},{j}]' for i in range(6) for j in range(3)]+[f'b2[{i}]' for i in range(6)]
     return ([f'W1[{i},{j}]' for i in range(3) for j in range(3)]+[f'b1[{i}]' for i in range(3)]+
             [f'W2[{i},{j}]' for i in range(4) for j in range(3)]+[f'b2[{i}]' for i in range(4)]+
             ([f'W1phase[{i},{j}]' for i in range(3) for j in range(2)] if gene_count(p)==34 else []))
@@ -71,7 +72,23 @@ VIEWS = [
  ('current2Magnitude','Genome current magnitude','Currents','magnitude',('current2Magnitude',)),
  ('current3Magnitude','Fluid 3 current magnitude','Currents','magnitude',('current3Magnitude',)),
 ]
+VIEWS += [
+ ('C12','Conversion coefficient C12','Conversion','signed',('C12',)),
+ ('C13','Conversion coefficient C13','Conversion','signed',('C13',)),
+ ('C23','Conversion coefficient C23','Conversion','signed',('C23',)),
+ ('conversionRGB','Conversion coefficients RGB (12,13,23)','Conversion','rgbFloat',('conversionRGB',)),
+ ('referenceFraction','Reference component fraction |Z0|²/n','Genome','grayMasked',('referenceFraction','rho2')),
+ ('collectivePhase','Collective genomic phase Φ','Phase','phase',('collectivePhase',)),
+ ('conjugateMagnitude','Normalized genetic conjugate magnitude','Genome','grayMasked',('conjugateMagnitude','rho2')),
+]
+VIEWS += [('phaseCoherence','Population-weighted phase coherence |Q|/sqrt(n)','Genome','grayMasked',('phaseCoherence','rho2')),('populationConcentration','Population concentration (normalized purity)','Genome','grayMasked',('populationConcentration','rho2'))]
 VIEW_BY_ID={v[0]:v for v in VIEWS}
+P_ONLY={'phaseCoherence','populationConcentration'}
+P_EXCLUDED={'conjugateMagnitude','referenceFraction','tailAlignment','relativeSpinorPhase'}
+C36_ONLY={'C12','C13','C23','conversionRGB','collectivePhase','conjugateMagnitude'}
+LEGACY_ONLY={'Gc','frequencyShift','frequencyMoment'}
+C36_OUT=('G12','G13','G23','C12','C13','C23')
+
 GROUPS={
  'raw':('fields',),'fullFields':('fields',),'densities':('densities',),
  'genome':('genes','rho2'),'genomes':('genes','rho2'),
@@ -90,6 +107,8 @@ CHANNELS={'densities':3,'densityRGB':3,'genomeRGB':3,'W1RGB':3,'W2RGB':3,
           'hiddenActivations':3,'hiddenRGB':3,'couplings':4,'couplingRGB':3,'currentRGB':3,'current1':2,'current2':2,'current3':2}
 for _k in ('genomeVariation','alignment','tailAlignment','neighborOverlap','G12','G13','G23','Gc','geneticV1','geneticV3','V1','V3','W','Treal','Timag','frequencyShift','transferA','transferB','transferC','source1','source2','source3','current1Magnitude','current2Magnitude','current3Magnitude'):
     CHANNELS[_k]=1
+CHANNELS.update(phaseCoherence=1,populationConcentration=1)
+CHANNELS.update(C12=1,C13=1,C23=1,conversionRGB=3,referenceFraction=1,collectivePhase=2,conjugateMagnitude=1)
 BAKED={'densityRGB','genomeRGB','W1RGB','W2RGB','hiddenRGB'}
 SELECTORS={'gene','spinorDensity','spinorAmplitude','spinorPhase','relativeSpinorPhase'}
 def is_baked(key):return key in BAKED or key.startswith('rgb:')
@@ -104,6 +123,7 @@ def channels(key,p):
     if valid_baked(key):return 3
     if key=='fields': return 2*(g+3)
     if key=='genes': return g
+    if key=='couplings' and g==36:return 6
     if key in ('spinorDensities','spinorPhases'): return g+1
     return CHANNELS[key]
 
@@ -111,6 +131,26 @@ def dtype(key): return '|u1' if is_baked(key) else '<f4'
 
 def recipes(key,p):
     """Ordered alternative dependencies, also used to determine availability."""
+    pop=p['architecture']=='c36p'
+    if (key in P_ONLY and not pop) or (key in P_EXCLUDED and pop):return []
+    if pop and key=='genes':return [('spinorDensities',)]
+    if key=='phaseCoherence':return [('collectivePhase','rho2')]
+    if key=='populationConcentration':return [('spinorDensities',)]
+    if key in C36_ONLY and gene_count(p)!=36:return []
+    if gene_count(p)==36 and key in LEGACY_ONLY:return []
+    if key=='referenceFraction':return [('spinorDensities',)]
+    if key in ('collectivePhase','conjugateMagnitude'):return [('fields',),('spinorDensities','spinorPhases')]
+    if gene_count(p)==36:
+        base=('densities',)+(() if p.get('mode')=='fixed' else ('genes',))
+        if key=='couplings':return [C36_OUT,base]
+        if key in C36_OUT:return [('couplings',)]
+        if key=='conversionRGB':return [('C12','C13','C23')]
+        if key=='nnDerivatives':return [base+('phase1','phase3','collectivePhase')]
+        if key=='W':return [('densities',)+C36_OUT+('phase1','phase3','collectivePhase')]
+        if key=='V3':return [('rho3','geneticV3')]
+        if key in ('transferA','transferB'):return [('rho2','C12' if key=='transferA' else 'C23','collectivePhase','phase1' if key=='transferA' else 'phase3')]
+        if key=='Treal':return [('C13','rho2')]
+        if key=='Timag':return [('Treal',)]
     if key.startswith('rgb:'):
         return [VIEW_BY_ID[key[4:]][4]] if valid_baked(key) else []
     scalar={'rho1':('phase1',),'rho3':('phase3',),'rho2':('spinorDensities',)}
@@ -164,6 +204,10 @@ def mode_available(key,stored,p):
 def catalog(stored,p):
     result=[]
     for key,label,category,kind,deps in VIEWS:
+        if (key in P_ONLY and p['architecture']!='c36p') or (key in P_EXCLUDED and p['architecture']=='c36p'):continue
+        if p['architecture']=='c36p' and key=='collectivePhase':label='Population-weighted collective phase arg(Q)'
+        if gene_count(p)==36 and key in LEGACY_ONLY or gene_count(p)!=36 and key in C36_ONLY:continue
+        if gene_count(p)==36:label={'transferA':'Conversion 1 → 2','transferB':'Conversion 3 → 2','transferC':'Conversion 3 → 1'}.get(key,label)
         ok=mode_available(key,stored,p);bk=baked_key(key)
         numeric_deps=recipes(key,p)[0] if key in BAKED else deps
         fixed=bk in stored and not all(available(k,stored,p) for k in numeric_deps)
@@ -180,11 +224,14 @@ def recording_plan(requested,p):
             k=baked_key(key[4:])
             if not valid_baked(k):raise ValueError(f'Cannot bake visualization {key}; select a numerical dataset for selectors.')
             add=(k,)
-        elif key in GROUPS: add=GROUPS[key]
+        elif key in GROUPS: add=tuple(k for k in GROUPS[key] if not (gene_count(p)==36 and k in LEGACY_ONLY))
         elif key in VIEW_BY_ID: add=VIEW_BY_ID[key][4]
         elif key in CHANNELS or key in ('fields','genes','spinorDensities','spinorPhases'): add=(key,)
         else: raise ValueError(f'Unknown visualization: {key}')
         for k in add:
+            mode=k[4:] if k.startswith('rgb:') else k
+            if (mode in P_ONLY and p['architecture']!='c36p') or (mode in P_EXCLUDED and p['architecture']=='c36p'):raise ValueError(f'{k} is not available for {p["architecture"]}')
+            if (gene_count(p)==36 and mode in LEGACY_ONLY) or (gene_count(p)!=36 and mode in C36_ONLY):raise ValueError(f'{k} is not available for {p["architecture"]}')
             if k not in keys: keys.append(k)
     # Store only independent data; prefer full fields over any derivatives, and
     # retain numerical data over its baked image. Each deletion is checked against
@@ -219,6 +266,59 @@ def decode_selective(payload,descriptors,p):
 
 def _frequency(p):
     return [0]+[v for j in range(14) for v in (.35+.65*j/13,-(.35+.65*j/13))]+([.35,-.35,.675,-.675,1.,-1.] if gene_count(p)==34 else [])
+
+def c36_decode(Z,x):
+    """Reference-relative normalized quadratures and corrected phase amplitude.
+    Exact away from Z0=0. At full vacuum set all observables to zero; at
+    nonvacuum reference zeros the result is NaN, never silently regularized.
+    """
+    n=x.sum(Z.real**2+Z.imag**2,axis=0);a=x.abs(Z[0]);root=x.sqrt(n)
+    unit=Z[0]/x.where(a>0,a,1)
+    unit=x.where((a==0)&(n>0),x.asarray(complex(float('nan'),float('nan')),dtype=Z.dtype),unit)
+    rel=unit.conj()*Z[1:]/x.where(root>0,root,1)
+    L=x.sum(rel.real*rel.imag,axis=0)
+    chi=root*unit*(x.cos(L)+1j*x.sin(L))
+    return rel.real,chi,rel,unit
+
+
+# Fixed Householder orthonormal basis of the zero-sum subspace of R^37.
+# L[k,0]=1/sqrt(37); L[k,j]=delta[k,j]-1/(37-sqrt(37)) for j>0.
+POP_A=1/math.sqrt(37)
+POP_B=1/(37-math.sqrt(37))
+
+def population_genes(f,x):
+    return f[1:]+POP_A*f[0]-POP_B*x.sum(f[1:],axis=0)
+
+def c36p_decode(Z,x):
+    r=Z.real**2+Z.imag**2;n=x.sum(r,axis=0)
+    f=r/x.where(n>0,n,1)
+    Q=x.sum(x.sqrt(f)*Z,axis=0)
+    return population_genes(f,x),Q,f
+
+def c36_network(r,g,p,x):
+    shape=(3,)+(1,)*(r.ndim-1);ref=x.asarray([p['r1'],p['r2'],p['r3']],dtype=r.dtype).reshape(shape)
+    q=r/(r+ref);sl=ref/(r+ref)**2
+    if p.get('mode')=='fixed':g=x.broadcast_to(x.asarray(p['fixed'],dtype=r.dtype).reshape((36,)+(1,)*(r.ndim-1)),(36,)+r.shape[1:])
+    sw=p['weightGain']*math.sqrt(36/3);sb=p['biasGain']*6
+    w1=sw*g[:9].reshape((3,3)+g.shape[1:]);w2=sw*g[12:30].reshape((6,3)+g.shape[1:]);inputs=2*q-1
+    h=x.tanh(x.sum(w1*inputs[None],axis=1)+sb*g[9:12]);z=x.sum(w2*h[None],axis=1)+sb*g[30:36]
+    ex=x.exp(z-x.max(z,axis=0));prob=ex/x.sum(ex,axis=0)
+    ind=x.concatenate((x.tanh(z[:3]),1/(1+x.exp(-z[3:]))),axis=0);alpha=p['interactionRestriction']
+    G=(1-alpha)*ind+alpha*x.concatenate((1.5*(x.mean(prob[:3],axis=0)-prob[:3]),prob[3:]),axis=0)
+    return q,sl,h,G,w1,w2,inputs,prob,ind
+
+
+def c36_interaction(r,g,chi,a,c,p,x):
+    q,sl,h,G,w1,w2,inputs,prob,ind=c36_network(r,g,p,x)
+    lam=p['lambda'];alpha=p['interactionRestriction'];sw=p['weightGain']*math.sqrt(36/3);sb=p['biasGain']*6
+    w=x.stack((lam*q[0],lam*q[0]*q[2],lam*q[2],2*p['kappa12']*(chi.conj()*a).real,2*p['kappa13']*(a.conj()*c).real,2*p['kappa23']*(chi.conj()*c).real))
+    sp=alpha*x.concatenate((1.5*(x.mean(w[:3],axis=0)-w[:3]),w[3:]),axis=0)
+    d2=(1-alpha)*w*x.concatenate((1-ind[:3]**2,ind[3:]*(1-ind[3:])),axis=0)+prob*(sp-x.sum(sp*prob,axis=0))
+    d1=x.sum(w2*d2[:,None],axis=0)*(1-h*h)
+    dq=2*x.sum(w1*d1[:,None],axis=0);dq[0]+=lam*(G[0]+q[2]*G[1]);dq[2]+=lam*(G[2]+q[0]*G[1])
+    t=x.concatenate(((sw*d1[:,None]*inputs[None]).reshape((9,)+g.shape[1:]),sb*d1,(sw*d2[:,None]*h[None]).reshape((18,)+g.shape[1:]),sb*d2),axis=0)
+    if p.get('mode')=='fixed':t=x.zeros_like(t)
+    return q,sl,h,G,w,dq,t
 
 class Evaluator:
     def __init__(self,p,stored=None,state=None,xp=np):
@@ -259,6 +359,14 @@ class Evaluator:
         if 'fields' in self.stored:return self.cfield(slice(1,-1))
         x=self.xp;ph=self.get('spinorPhases');return x.sqrt(x.maximum(self.get('spinorDensities'),0))*(x.cos(ph)+1j*x.sin(ph))
     def nn(self,derivatives=False,hidden_only=False):
+        if self.g==36:
+            x=self.xp;p=self.p;r=self.get('densities');g=x.zeros((36,*r.shape[1:]),dtype=r.dtype) if p.get('mode')=='fixed' else self.get('genes')
+            if not derivatives:
+                q,sl,h,G,*_=c36_network(r,g,p,x);self.cache.setdefault('hiddenActivations',h);return h if hidden_only else G
+            q,sl,h,G,w,dq,t=c36_interaction(r,g,self.phase_complex('collectivePhase'),self.scalar(1),self.scalar(3),p,x)
+            self.cache.setdefault('couplings',G);self.cache.setdefault('hiddenActivations',h)
+            T=q[1]*p['kappa13']*G[4]
+            return self.stack(q[1]*sl[0]*dq[0],q[1]*sl[2]*dq[2],T,x.zeros_like(T))
         x=self.xp;p=self.p;r=self.get('densities');ref=x.asarray([p['r1'],p['r2'],p['r3']],dtype=x.float32)[:,None,None];q=r/(ref+r);slope=ref/(ref+r)**2
         g=x.asarray(p['fixed'],dtype=x.float32)[:,None,None] if p.get('mode')=='fixed' else self.get('genes');sw=p['weightGain']*math.sqrt(28/3);sb=p['biasGain']*math.sqrt(28)
         w1=sw*g[:9].reshape(3,3,*g.shape[1:]);inputs=2*q-1
@@ -297,7 +405,20 @@ class Evaluator:
             a=self.cfield(0 if k=='phase1' else -1);return self.stack(x.angle(a),self.abs2(a))
         if k=='spinorDensities':return self.abs2(self.cfield(slice(1,-1)))
         if k=='spinorPhases':return x.angle(self.cfield(slice(1,-1)))
+        if k=='referenceFraction':
+            r=get('spinorDensities');return self.div(r[0:1],x.sum(r,axis=0))
+        if k=='phaseCoherence':return x.clip(self.div(x.sqrt(get('collectivePhase')[1:2]),x.sqrt(get('rho2'))),0,1)
+        if k=='populationConcentration':
+            r=get('spinorDensities');f=self.div(r,x.sum(r,axis=0));return x.clip((37*x.sum(f*f,axis=0,keepdims=True)-1)/36,0,1)
+        if k=='collectivePhase' and p['architecture']=='c36p':
+            _,Q,_=c36p_decode(self.spinor(),x);return self.stack(x.angle(Q),self.abs2(Q))
+        if k in ('collectivePhase','conjugateMagnitude'):
+            th,chi,rel,unit=c36_decode(self.spinor(),x)
+            return self.stack(x.angle(chi),self.abs2(chi)) if k=='collectivePhase' else x.sqrt(x.sum(rel.imag**2,axis=0))[None]
         if k=='genes':
+            if p['architecture']=='c36p':
+                r=get('spinorDensities');return population_genes(self.div(r,x.sum(r,axis=0)),x)
+            if self.g==36:return c36_decode(self.spinor(),x)[0]
             z=self.spinor();n=get('rho2')[0];return self.div(2*(z[0].conj()*z[1:]).real,n)
         if k=='densityRGB':return quantize(density_color(get('densities'),3,0,None,x),x)
         if k=='hiddenActivations':return self.nn(hidden_only=True)
@@ -333,6 +454,18 @@ class Evaluator:
         if k in ('current1Magnitude','current2Magnitude','current3Magnitude'):
             if deps==('currentRGB',):i=int(k[7])-1;return get('currentRGB')[i:i+1]
             return x.sqrt(x.sum(get(deps[0])**2,axis=0,keepdims=True))
+        if self.g==36:
+            if k=='couplings':return x.concatenate([get(j) for j in C36_OUT]) if deps==C36_OUT else self.nn()
+            if k in C36_OUT:i=C36_OUT.index(k);return get('couplings')[i:i+1]
+            if k=='conversionRGB':return x.concatenate([get(j) for j in C36_OUT[3:]])
+            if k=='Treal':n=get('rho2');return p['kappa13']*n/(p['r2']+n)*get('C13')
+            if k=='V3':r=get('rho3');return p['epsilon3']+p['a3']*r+get('geneticV3')
+            if k=='W':
+                r=get('densities');q=r/(r+x.asarray([p['r1'],p['r2'],p['r3']],dtype=x.float32)[:,None,None]);a,c=self.scalar(1),self.scalar(3);chi=self.phase_complex('collectivePhase')
+                return q[1]*(p['lambda']*(q[0]*get('G12')+q[0]*q[2]*get('G13')+q[2]*get('G23'))+2*(p['kappa12']*get('C12')*(chi.conj()*a).real+p['kappa13']*get('C13')*(a.conj()*c).real+p['kappa23']*get('C23')*(chi.conj()*c).real))
+            if k in ('transferA','transferB'):
+                n=get('rho2');a=self.scalar(1 if k=='transferA' else 3);chi=self.phase_complex('collectivePhase');kk='12' if k=='transferA' else '23'
+                return 2*n/(p['r2']+n)*p['kappa'+kk]*get('C'+kk)*(chi.conj()*a).imag
         if k=='couplings':return x.concatenate([get(j) for j in ('G12','G13','G23','Gc')]) if deps==('G12','G13','G23','Gc') else self.nn()
         if k in ('G12','G13','G23','Gc'):i=('G12','G13','G23','Gc').index(k);return get(deps[0])[i:i+1]
         if k=='couplingRGB':return x.concatenate([get(j) for j in ('G12','G13','G23')])

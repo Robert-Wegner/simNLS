@@ -108,3 +108,31 @@ The viewer receives a mode availability catalog from the local server. It comput
 ## Validation and limitations
 
 Run `python test_visualizations.py` from CUDA/ with NumPy. CPU tests cover all 48 modes on both C28 and C34, each individual selection (including fixed RGB aliases), dependency pruning, selected-data round trips, reconstruction within two RGB levels, scalar Hamiltonian RHS and source signs against existing engine CPU references, raw/shuffled/raw/RGB/mixed ZIPs, extracted duplicates, and point inspector. HTTP endpoints were also exercised successfully on synthetic fixtures. Notebook Python and JavaScript syntax checked. Actual CUDA execution was not available during authoring; the new selective path compares a tiny GPU sample against CPU results on startup when `selfTest` is enabled. Browser interactive playback could not be exercised due to the author's browser policy blocking localhost; it needs a smoke test on your machine. No measured CUDA or viewer throughput claims. Keep old copies until confirmed.
+
+
+## C36 extension (canonical conversion; base commit b5fc9f425ba0c75d20d410c7a6325b9c86df8047)
+
+The preceding C28/C34 descriptions remain valid for those architectures. C36 uses 39 complex fields and 36 decoded genes. `fullFields` is 312 bytes/pixel (78 MiB at 512²); `genome` is 148 bytes/pixel, `couplings` is 24 bytes/pixel, `spinorPhases` is 296 bytes/pixel including component densities. Each RGB8 mode is still 3 bytes/pixel. `couplings` order is G12, G13, G23, C12, C13, C23; `Gc` and `frequencyShift` are not present. C36 uses the new reference-relative decoder and its own conversion rates, not the C28/C34 pair-conversion equations. The `alignment` and `tailAlignment` views are still available as spinor coherence diagnostics, but do not enter C36 physics.
+
+| C36 recording identifier | Meaning |
+|---|---|
+| `conversionRGB` | Numerical C12,C13,C23, RGB intensity from 0 to 1; `rgb:conversionRGB` bakes it |
+| `C12`, `C13`, `C23` | Individual nonnegative neural conversion coefficients |
+| `collectivePhase` | Corrected genomic phase Phi and genomic density |
+| `referenceFraction` | `abs(Z0)^2/n`, recorded with n for density masking |
+| `conjugateMagnitude` | Norm of normalized imaginary quadratures Y/sqrt(n), with density mask |
+| `transferA`, `transferB`, `transferC` | Signed transfers 1→2, 3→2, 3→1 respectively |
+| `source2` | Sum of transfers 1→2 and 3→2 |
+
+Use the `rgb:` prefix to bake any of the new non-selector views. C36 local dynamics are defined in C36_README.md. C28/C34 notebooks and their recording semantics have not changed. The new shared viewer can read all three CUDA architectures.
+
+## C36-P extension (population encoding)
+
+Architecture ID `c36p` has the same six coupling channels and byte counts as C36, but uses theta=L f with f_k=|Z_k|²/n and Q=sum |Z_k| Z_k/sqrt(n). Sources use Q instead of the canonical C36 amplitude chi. See C36P_README.md. `genes` can be derived directly from component densities without phases. The raw format identifier is `simnls-c36p-raw-block-v1`; selective and densityRGB formats remain unchanged. Two additional modes:
+
+| Identifier | Meaning | Numerical storage |
+|---|---|---|
+| `phaseCoherence` | Population-weighted phase coherence, abs(Q)/sqrt(n) | One float32 plus rho2 for rendering |
+| `populationConcentration` | Normalized population purity, (37 sum f_k²−1)/36 | One float32 plus rho2 for rendering |
+
+Use `rgb:phaseCoherence` or `rgb:populationConcentration` for a fixed 3-byte/pixel image. `collectivePhase` stores arg Q and |Q|², unlike canonical C36 (where the second channel is n). `alignment` remains the old double-phase diagnostic only. `referenceFraction`, `conjugateMagnitude`, `tailAlignment` and `relativeSpinorPhase` are unavailable in C36-P; older architectures are unchanged. The shared viewer reads all four CUDA architectures. The new notebook contains the shared catalog, and old self-contained notebooks need no changes.

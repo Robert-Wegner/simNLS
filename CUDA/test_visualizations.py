@@ -19,6 +19,7 @@ def test_modes(engine):
     for i,k in [(0,'source1'),(-1,'source3')]:np.testing.assert_allclose(ev.get(k)[0],2*(state[i].conj()*rate[i]).real,atol=2e-6,rtol=2e-5)
     np.testing.assert_allclose(ev.get('source2')[0],2*np.sum((state[1:-1].conj()*rate[1:-1]).real,axis=0),atol=2e-6,rtol=2e-5)
     for name,*_ in v.VIEWS:
+        if name in v.C36_ONLY | v.P_ONLY:continue
         direct=v.render(ev,name);assert direct.shape==(3,8,8)
         for request in [[name]]+([] if name in v.SELECTORS else [['rgb:'+name]]):
             keys=v.recording_plan(request,p);payload,_=v.pack_gpu(state,p,keys,np)
