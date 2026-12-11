@@ -561,3 +561,115 @@ def check_selected_backend(state,p,keys,xp):
         if is_baked(key):np.testing.assert_allclose(a[key].astype(np.int16),b[key].astype(np.int16),rtol=0,atol=2,err_msg=key)
         else:np.testing.assert_allclose(a[key],b[key],rtol=2e-4,atol=2e-5,equal_nan=True,err_msg=key)
     print('Selected visualization CPU/GPU startup comparison passed.',flush=True)
+
+# C45-P: independent three-channel softmaxes and three signed phase inputs.
+C45_PA=1/math.sqrt(46)
+C45_PB=1/(46-math.sqrt(46))
+C45_VIEWS=[('densityRGB','Density RGB','Density','densityRGB'),('genomeRGB','Genome projection RGB (sensitivity 7)','Genome','genomeRGB'),('genomeVariation','Genome spatial variation','Genome','variation'),('hiddenRGB','Hidden neuron activations RGB','Interactions','hiddenRGB'),('couplingRGB','Density interactions RGB (contrast 4)','Interactions','couplingRGB'),('conversionRGB','Conversion allocation RGB (contrast 6)','Conversion','rgbFloat'),('phase1','Fluid 1 phase','Phase','phase'),('collectivePhase','Fluid 2 collective phase arg(Q)','Phase','phase'),('phase3','Fluid 3 phase','Phase','phase'),('relativePhase12','Relative phase 2 − 1','Phase','phase'),('relativePhase23','Relative phase 3 − 2','Phase','phase'),('relativePhase31','Relative phase 1 − 3','Phase','phase')]
+C45_KEYS=[baked_key(k) for k,*_ in C45_VIEWS]
+for k,label,cat,kind in C45_VIEWS:
+    if k not in VIEW_BY_ID: VIEW_BY_ID[k]=(k,label,cat,kind,(k,))
+
+def c45p_decode(Z,x):
+    n=x.sum(Z.real**2+Z.imag**2,axis=0)
+    f=(Z.real**2+Z.imag**2)/x.where(n>0,n,1)
+    g=f[1:]+C45_PA*f[0]-C45_PB*x.sum(f[1:],axis=0)
+    Q=x.sum(x.sqrt(f)*Z,axis=0)
+    return g,Q,f
+
+def c45_network(r,g,Q,a,c,p,x):
+    refs=x.asarray([p['r1'],p['r2'],p['r3']],dtype=r.dtype).reshape((3,)+(1,)*(r.ndim-1))
+    q=r/(r+refs); sl=refs/(r+refs)**2
+    den=x.stack((r[0]+r[1],r[1]+r[2],r[2]+r[0]))+p['rPhi']
+    ph=2*p['phaseInputScale']*x.stack(((a.conj()*Q).imag,(Q.conj()*c).imag,(c.conj()*a).imag))/den
+    inputs=x.concatenate((2*q-1,ph),axis=0)
+    if p['mode']=='fixed':g=x.broadcast_to(x.asarray(p['fixed'],dtype=r.dtype).reshape((45,)+(1,)*(r.ndim-1)),g.shape)
+    sw=p['weightGain']*math.sqrt(45/3);sb=p['biasGain']*math.sqrt(45)
+    w1=sw*g[:18].reshape((3,6)+g.shape[1:]);w2=sw*g[21:39].reshape((6,3)+g.shape[1:])
+    h=x.tanh(x.sum(w1*inputs[None],axis=1)+sb*g[18:21]);z=x.sum(w2*h[None],axis=1)+sb*g[39:45]
+    def soft(z):
+        e=x.exp(z-x.max(z,axis=0));return e/x.sum(e,axis=0)
+    prob=x.concatenate((soft(z[:3]),soft(z[3:])),axis=0)
+    ind=x.concatenate((x.tanh(z[:3]),.5+.5*x.tanh(.5*z[3:])),axis=0)
+    ad=p['densityRestriction'];ac=p['conversionRestriction']
+    G=x.concatenate(((1-ad)*ind[:3]+ad*(.5-1.5*prob[:3]),(1-ac)*ind[3:]+ac*prob[3:]),axis=0)
+    return q,sl,h,G,w1,w2,inputs,prob,ind,den
+
+def c45_interaction(r,g,Q,a,c,p,x):
+    q,sl,h,G,w1,w2,inputs,prob,ind,den=c45_network(r,g,Q,a,c,p,x)
+    lam=p['lambda'];ad=p['densityRestriction'];ac=p['conversionRestriction'];sw=p['weightGain']*math.sqrt(45/3);sb=p['biasGain']*math.sqrt(45)
+    k12,k13,k23=[p[k] for k in ('kappa12','kappa13','kappa23')];base=p['baselineFraction']*k23
+    w=x.stack((lam*q[0],lam*q[0]*q[2],lam*q[2],2*k12*(Q.conj()*a).real,2*k13*(a.conj()*c).real,2*k23*(Q.conj()*c).real))
+    sp=x.concatenate((-1.5*ad*w[:3],ac*w[3:]),axis=0)
+    d2=x.concatenate(((1-ad)*w[:3]*(1-ind[:3]**2),(1-ac)*w[3:]*ind[3:]*(1-ind[3:])),axis=0)
+    for i in (0,3):d2[i:i+3]+=prob[i:i+3]*(sp[i:i+3]-x.sum(prob[i:i+3]*sp[i:i+3],axis=0))
+    d1=x.sum(w2*d2[:,None],axis=0)*(1-h*h)
+    dx=x.sum(w1*d1[:,None],axis=0)
+    dq=2*dx[:3].copy();dq[0]+=lam*(G[0]+q[2]*G[1]);dq[2]+=lam*(G[2]+q[0]*G[1])
+    # F=interaction energy / q2. Differentiate phase denominators at fixed amplitudes.
+    v=-dx[3:]*inputs[3:]/den
+    dr=sl*dq+x.stack((v[0]+v[2],v[0]+v[1],v[1]+v[2]))
+    j=p['phaseInputScale']*dx[3:]/den
+    # Wirtinger derivatives at fixed density, genes and Q normalization.
+    M=k12*G[3]*a+(k23*G[5]+base)*c+1j*(j[0]*a-j[1]*c)
+    Fa=k12*G[3]*Q+k13*G[4]*c+1j*(-j[0]*Q+j[2]*c)
+    Fc=(k23*G[5]+base)*Q+k13*G[4]*a+1j*(j[1]*Q-j[2]*a)
+    F=x.sum(w*G,axis=0)+2*base*(Q.conj()*c).real
+    t=x.concatenate(((sw*d1[:,None]*inputs[None]).reshape((18,)+g.shape[1:]),sb*d1,(sw*d2[:,None]*h[None]).reshape((18,)+g.shape[1:]),sb*d2),axis=0)
+    if p['mode']=='fixed':t=x.zeros_like(t)
+    return q,sl,F,dr,t,M,Fa,Fc
+
+def c45_movie(state,p,keys,x):
+    a,c=state[0],state[-1];Z=state[1:-1]
+    r=x.stack((abs(a)**2,x.sum(abs(Z)**2,axis=0),abs(c)**2))
+    g,Q,_=c45p_decode(Z,x)
+    _,_,h,G,*_=c45_network(r,g,Q,a,c,p,x)
+    n=r[1]; acc=x.zeros_like(n);count=x.zeros_like(n)
+    for axis in (1,2):
+        for shift in (-1,1):
+            b=x.roll(g,shift,axis=axis);nn=x.roll(n,shift,axis=axis-1);valid=(n>=VIS_THRESHOLD)&(nn>=VIS_THRESHOLD)
+            acc+=x.where(valid,x.mean((g-b)**2,axis=0),0);count+=valid
+    v=x.sqrt(acc/x.where(count>0,count,1))/(p['length']/p['grid']);t=1-x.exp(-3*v)
+    lo=x.asarray([.03,.08,.16],dtype=x.float32)[:,None,None];hi=x.asarray([1,.78,.22],dtype=x.float32)[:,None,None]
+    variation=x.where(count[None]>0,lo+(hi-lo)*t,.28)
+    def phase(z,brightness):return hue(x.angle(z),x)*(1-x.exp(-3*x.sqrt(x.maximum(brightness,0))))
+    qabs=abs(Q)**2
+    neutral=(1-p['conversionRestriction'])*.5+p['conversionRestriction']/3
+    colors={'densityRGB':1-x.exp(-3*r),'genomeRGB':genome_color(g,visibility(n,.08,x),7,x),
+        'rgb:genomeVariation':variation,'hiddenRGB':.5+.5*h,
+        'rgb:couplingRGB':.5+.5*x.tanh(4*G[:3]),'rgb:conversionRGB':.5+.5*x.tanh(6*(G[3:]-neutral)),
+        'rgb:phase1':phase(a,r[0]),'rgb:collectivePhase':phase(Q,qabs),'rgb:phase3':phase(c,r[2]),
+        'rgb:relativePhase12':phase(a.conj()*Q,x.minimum(r[0],qabs)),
+        'rgb:relativePhase23':phase(Q.conj()*c,x.minimum(qabs,r[2])),
+        'rgb:relativePhase31':phase(c.conj()*a,x.minimum(r[2],r[0]))}
+    return x.concatenate([x.ascontiguousarray(quantize(colors[k],x)).reshape(-1) for k in keys]),r
+
+# Baked-only C45-P viewer contract; no false inference of numerical fields from RGB.
+_old_gene_count=gene_count;_old_gene_names=gene_names;_old_recipes=recipes;_old_catalog=catalog;_old_recording_plan=recording_plan;_old_layout=layout;_old_render=render;_old_pack=pack_gpu
+
+def gene_count(p):return 45 if p['architecture']=='c45p' else _old_gene_count(p)
+def gene_names(p):
+    if p['architecture']!='c45p':return _old_gene_names(p)
+    return [f'W1[{i},{j}]' for i in range(3) for j in range(6)]+[f'b1[{i}]' for i in range(3)]+[f'W2[{i},{j}]' for i in range(6) for j in range(3)]+[f'b2[{i}]' for i in range(6)]
+def recipes(key,p):return [] if p['architecture']=='c45p' else _old_recipes(key,p)
+def catalog(stored,p):
+    if p['architecture']!='c45p':return _old_catalog(stored,p)
+    return [dict(id=k,label=label,category=cat,renderer=kind,available=baked_key(k) in stored,baked=True,selector=None) for k,label,cat,kind in C45_VIEWS]
+def recording_plan(requested,p):
+    if p['architecture']!='c45p':return _old_recording_plan(requested,p)
+    if not isinstance(requested,list) or not requested or any(k not in C45_KEYS for k in requested):raise ValueError('C45-P records only the listed baked RGB modes.')
+    return list(dict.fromkeys(requested))
+def layout(keys,p):
+    if p['architecture']!='c45p':return _old_layout(keys,p)
+    if any(k not in C45_KEYS for k in keys):raise ValueError('Invalid C45-P movie dataset')
+    result=_old_layout(keys,p)
+    for d in result:
+        m=d['rendering'];k=d['id']
+        if k=='genomeRGB':m['sensitivity']=7
+        if k=='rgb:couplingRGB':m.update(mapping='0.5+0.5*tanh(4*G)',exposure=4)
+        if k=='rgb:conversionRGB':m.update(mapping='0.5+0.5*tanh(6*(C-neutral))',exposure=6,neutral=(1-p['conversionRestriction'])*.5+p['conversionRestriction']/3)
+    return result
+def render(ev,mode,*args,**kw):
+    if ev.p['architecture']=='c45p':return ev.get(baked_key(mode))
+    return _old_render(ev,mode,*args,**kw)
+def pack_gpu(state,p,keys,xp):return c45_movie(state,p,keys,xp) if p['architecture']=='c45p' else _old_pack(state,p,keys,xp)
